@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+tests/.tmp/
+
+# 开发工具
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/

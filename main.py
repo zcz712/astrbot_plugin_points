@@ -1,0 +1,502 @@
+"""积分插件（astrbot_plugin_points）。
+
+作者：涨伥子
+
+功能概览：
+
+- ``/签到`` 每日领取积分（同一自然日仅一次）；
+- ``/积分`` 查询总积分、可用积分、冻结积分与签到状态；
+- ``/积分增加|减少|设置`` 管理员调整积分（受冻结预留保护）；
+- 对外暴露 ``points_api``（``PointsAPI``，API_VERSION = 2），供其他插件调用；
+- 提供「积分中心」独立插件页面：插件链接、配置编辑、预留维护。
+
+积分数据放在 ``data/plugin_data/astrbot_plugin_points/points.json``，链接状态放在
+同目录的 ``links.json``。首次启动时会从旧版回声洞插件的 ``echo_cave.json``
+只读迁移 ``users``，旧文件保持不变（归档由回声洞插件在两边都就绪后执行）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import re
+from datetime import datetime, timezone, tzinfo
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from astrbot.api import AstrBotConfig, logger
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.star import Context, Star
+
+try:  # 正常安装时，AstrBot 以 data.plugins.<插件名>.main 的方式导入
+    from .panel import PanelAPI
+    from .points_api import (
+        DEFAULT_RESERVATION_TTL,
+        PointsAPI,
+        PointsAPIError,
+        PointsChange,
+    )
+    from .points_store import (
+        DEFAULT_MAX_POINTS,
+        PointsStore,
+        archive_legacy_file,
+        migrate_legacy_users,
+        resolve_data_dir,
+    )
+    from .points_store import (
+        PLUGIN_NAME as STORE_PLUGIN_NAME,
+    )
+except ImportError:  # pragma: no cover - 以顶层模块加载时（例如单元测试）
+    import sys as _sys
+
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from panel import PanelAPI  # type: ignore[no-redef]
+    from points_api import (  # type: ignore[no-redef]
+        DEFAULT_RESERVATION_TTL,
+        PointsAPI,
+        PointsAPIError,
+        PointsChange,
+    )
+    from points_store import (  # type: ignore[no-redef]
+        DEFAULT_MAX_POINTS,
+        PointsStore,
+        archive_legacy_file,
+        migrate_legacy_users,
+        resolve_data_dir,
+    )
+    from points_store import (
+        PLUGIN_NAME as STORE_PLUGIN_NAME,
+    )
+
+PLUGIN_NAME = STORE_PLUGIN_NAME
+
+_AMOUNT_SEPARATOR_RE = re.compile(r"[，,_\s]")
+
+try:  # 兼容旧版数据目录解析函数的名字
+    from astrbot.core.utils.astrbot_path import (  # noqa: F401
+        get_astrbot_data_path,
+    )
+except ImportError:  # pragma: no cover
+    get_astrbot_data_path = None
+
+
+def _resolve_data_dir() -> Path:
+    """返回插件数据目录；保留为模块级函数，便于测试替换。"""
+    return resolve_data_dir()
+
+
+class PointsPlugin(Star):
+    """积分插件主类。"""
+
+    def __init__(self, context: Context, config: AstrBotConfig | None = None):
+        super().__init__(context, config)
+        self.config: dict[str, Any] = config if config is not None else {}
+        self._data_dir = _resolve_data_dir()
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        self._store = PointsStore(self._data_dir / "points.json")
+        self.points_api = PointsAPI(
+            self._store,
+            max_points=self._cfg_int("max_points", DEFAULT_MAX_POINTS),
+            default_ttl=self._cfg_int(
+                "reservation_ttl_seconds", DEFAULT_RESERVATION_TTL, minimum=1
+            ),
+            checkin_points=self._cfg_int("checkin_points", 10),
+            today=self._today,
+            now=self._now,
+        )
+        self._expiry_task: asyncio.Task[None] | None = None
+        self.panel = PanelAPI(self)
+        self._register_web_apis()
+
+    # ------------------------------------------------------------------
+    # 生命周期
+    # ------------------------------------------------------------------
+    @property
+    def store(self) -> PointsStore:
+        """数据仓库（供面板与测试访问）。"""
+        return self._store
+
+    async def initialize(self) -> None:
+        """迁移旧数据、同步配置并启动预留过期回收任务。"""
+        self._data_dir.mkdir(parents=True, exist_ok=True)
+        self._sync_api_config()
+        migrated = await migrate_legacy_users(self._store, self._data_dir)
+        if migrated:
+            logger.info("积分：首次启动迁移了 %s 个旧用户。", migrated)
+        archive_legacy_file(self._data_dir)
+        if self._expiry_task is None or self._expiry_task.done():
+            self._expiry_task = asyncio.create_task(self._expiry_loop())
+        logger.info("积分插件已加载，数据目录：%s", self._data_dir)
+
+    async def terminate(self) -> None:
+        """取消后台任务。"""
+        if self._expiry_task is not None:
+            self._expiry_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._expiry_task
+            self._expiry_task = None
+        logger.info("积分插件已卸载。")
+
+    async def _expiry_loop(self) -> None:
+        """每 60 秒回收一次过期预留。"""
+        while True:
+            try:
+                await asyncio.sleep(60)
+                expired = await self.points_api.cleanup_expired()
+                if expired:
+                    logger.info("积分：已回收 %s 条过期预留。", len(expired))
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("积分：回收过期预留失败，稍后重试。")
+
+    # ------------------------------------------------------------------
+    # 配置读取
+    # ------------------------------------------------------------------
+    def _cfg_int(self, key: str, default: int, minimum: int = 0) -> int:
+        try:
+            value = int(self.config.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(minimum, value)
+
+    def _checkin_points(self) -> int:
+        return self._cfg_int("checkin_points", 10)
+
+    def _max_points(self) -> int:
+        return self._cfg_int("max_points", DEFAULT_MAX_POINTS)
+
+    def _default_ttl(self) -> int:
+        return self._cfg_int(
+            "reservation_ttl_seconds", DEFAULT_RESERVATION_TTL, minimum=1
+        )
+
+    def _sync_api_config(self) -> None:
+        self.points_api.update_limits(
+            max_points=self._max_points(),
+            checkin_points=self._checkin_points(),
+            default_ttl=self._default_ttl(),
+        )
+
+    def _tz(self) -> tzinfo:
+        name = str(self.config.get("timezone") or "").strip()
+        local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+        if not name:
+            return local_tz
+        try:
+            return ZoneInfo(name)
+        except Exception:
+            if getattr(self, "_tz_warned", None) != name:
+                self._tz_warned = name
+                logger.warning(
+                    "积分：时区 %s 无法解析，已回退到系统时区。"
+                    "Windows 部署可安装 tzdata 后使用 IANA 时区名。",
+                    name,
+                )
+            return local_tz
+
+    def _now(self) -> datetime:
+        return datetime.now(self._tz())
+
+    def _today(self) -> str:
+        return self._now().strftime("%Y-%m-%d")
+
+    def _command_prefix(self) -> str:
+        try:
+            prefixes = self.context.get_config().get("wake_prefix") or []
+        except Exception:
+            return "/"
+        for prefix in prefixes:
+            if isinstance(prefix, str) and prefix:
+                return prefix
+        return "/"
+
+    # ------------------------------------------------------------------
+    # 通用工具
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _user_key(event: AstrMessageEvent) -> str:
+        platform = event.get_platform_id() or event.get_platform_name()
+        return f"{platform}:{event.get_sender_id()}"
+
+    @staticmethod
+    def _is_admin(event: AstrMessageEvent) -> bool:
+        try:
+            return bool(event.is_admin())
+        except Exception:  # pragma: no cover
+            return str(getattr(event, "role", "")).lower() == "admin"
+
+    @staticmethod
+    def _payload(event: AstrMessageEvent, names: tuple[str, ...]) -> str:
+        text = (event.message_str or "").lstrip()
+        for name in sorted(names, key=len, reverse=True):
+            if text == name:
+                return ""
+            if text.startswith(name):
+                rest = text[len(name) :]
+                if rest[:1].isspace():
+                    return rest.strip()
+        return ""
+
+    @staticmethod
+    def _parse_amount(token: str, maximum: int) -> int | None:
+        cleaned = _AMOUNT_SEPARATOR_RE.sub("", token.strip().lstrip("+"))
+        if not cleaned.isdigit():
+            return None
+        value = int(cleaned)
+        return value if 0 <= value <= maximum else None
+
+    def _resolve_target_key(self, event: AstrMessageEvent, token: str) -> str | None:
+        token = token.strip().lstrip("@").strip().replace("：", ":")
+        if not token or token in {"我", "自己", "me", "self"}:
+            return self._user_key(event)
+        if ":" in token:
+            platform, _, uid = token.partition(":")
+            platform, uid = platform.strip(), uid.strip()
+            if not platform or not uid:
+                return None
+            return f"{platform}:{uid}"
+        return f"{event.get_platform_id() or event.get_platform_name()}:{token}"
+
+    def _target_label(self, event: AstrMessageEvent, key: str) -> str:
+        if key == self._user_key(event):
+            return "你"
+        platform, _, uid = key.partition(":")
+        current = event.get_platform_id() or event.get_platform_name()
+        if platform == "aiocqhttp":
+            return f"QQ {uid}"
+        if platform == current:
+            return f"用户 {uid}"
+        return f"用户 {uid}（{platform}）"
+
+    # ------------------------------------------------------------------
+    # 签到
+    # ------------------------------------------------------------------
+    @filter.command("签到", alias={"打卡"})
+    async def cmd_checkin(self, event: AstrMessageEvent):
+        """每日签到，领取积分。"""
+        self._sync_api_config()
+        result = await self.points_api.checkin(self._user_key(event))
+        if result.already_checked_in:
+            yield event.plain_result(
+                f"今天已经签到过啦～\n"
+                f"当前积分：{result.points}\n"
+                f"连续签到：{result.streak} 天\n"
+                f"明天再来吧！"
+            )
+            return
+
+        lines = [
+            f"✅ 签到成功，获得 {result.awarded} 积分！",
+            f"当前积分：{result.points}",
+            f"连续签到：{result.streak} 天",
+        ]
+        if result.reserved:
+            lines.append(f"其中冻结：{result.reserved}（可用 {result.available}）")
+        lines.append("明天再来就能继续累计连续签到啦！")
+        yield event.plain_result("\n".join(lines))
+
+    # ------------------------------------------------------------------
+    # 积分查询
+    # ------------------------------------------------------------------
+    @filter.command("积分", alias={"我的积分", "查询积分"})
+    async def cmd_points(self, event: AstrMessageEvent):
+        """查询自己的积分与今日签到状态。"""
+        self._sync_api_config()
+        profile = await self.points_api.get_profile(self._user_key(event))
+        lines = [
+            f"💰 我的积分：{profile['points']}",
+            f"可用积分：{profile['available']}",
+        ]
+        if profile["reserved"]:
+            lines.append(f"冻结积分：{profile['reserved']}（投稿结算中）")
+        lines.extend(
+            [
+                f"今日签到：{'已签到 ✅' if profile['checked_in_today'] else '未签到'}",
+                f"连续签到：{profile['streak']} 天",
+                f"累计签到：{profile['total_checkin']} 次",
+            ]
+        )
+        if not profile["checked_in_today"]:
+            lines.append(
+                f"发送「{self._command_prefix()}签到」领取 "
+                f"{self._checkin_points()} 积分。"
+            )
+        yield event.plain_result("\n".join(lines))
+
+    # ------------------------------------------------------------------
+    # 管理：调整积分
+    # ------------------------------------------------------------------
+    _POINTS_COMMANDS = {
+        "add": ("积分增加", "增加积分", "加积分"),
+        "reduce": ("积分减少", "减少积分", "减积分"),
+        "set": ("积分设置", "设置积分", "设积分"),
+    }
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("积分增加", alias={"增加积分", "加积分"})
+    async def cmd_points_add(self, event: AstrMessageEvent):
+        """给指定 QQ 号增加积分；不填 QQ 号时默认给自己。"""
+        yield event.plain_result(await self._change_points(event, "add"))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("积分减少", alias={"减少积分", "减积分"})
+    async def cmd_points_reduce(self, event: AstrMessageEvent):
+        """给指定 QQ 号减少积分；不填 QQ 号时默认给自己。"""
+        yield event.plain_result(await self._change_points(event, "reduce"))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("积分设置", alias={"设置积分", "设积分"})
+    async def cmd_points_set(self, event: AstrMessageEvent):
+        """把指定 QQ 号的积分设置为指定值；不填 QQ 号时默认给自己。"""
+        yield event.plain_result(await self._change_points(event, "set"))
+
+    async def _change_points(self, event: AstrMessageEvent, mode: str) -> str:
+        if not self._is_admin(event):
+            return "只有管理员才能调整积分。"
+        self._sync_api_config()
+        maximum = self.points_api.max_points
+
+        payload = self._payload(event, self._POINTS_COMMANDS[mode])
+        tokens = payload.split()
+        if not tokens:
+            return self._points_usage(mode)
+
+        raw_amount = tokens[0].strip().lstrip("+")
+        amount = self._parse_amount(raw_amount, maximum)
+        if amount is None:
+            if _AMOUNT_SEPARATOR_RE.sub("", raw_amount).lstrip("+").isdigit():
+                return f"数量不能超过 {maximum}。"
+            return self._points_usage(mode)
+
+        target_key = self._resolve_target_key(
+            event, tokens[1] if len(tokens) > 1 else ""
+        )
+        if target_key is None:
+            return (
+                "QQ 号格式不正确，可以是数字或「平台:号码」，"
+                f"例如 {self._command_prefix()}积分增加 10 123456。"
+            )
+
+        try:
+            if mode == "add":
+                change = await self.points_api.add_points(target_key, amount)
+            elif mode == "reduce":
+                change = await self.points_api.reduce_points(target_key, amount)
+            else:
+                change = await self.points_api.set_points(target_key, amount)
+        except PointsAPIError as exc:
+            return f"调整积分失败：{exc}"
+
+        return self._format_change(event, mode, amount, change, maximum)
+
+    def _format_change(
+        self,
+        event: AstrMessageEvent,
+        mode: str,
+        amount: int,
+        change: PointsChange,
+        maximum: int,
+    ) -> str:
+        before, after = change.before, change.after
+        label = self._target_label(event, change.key)
+        if mode == "add":
+            note = f"（积分上限 {maximum}）" if before + amount > maximum else ""
+            return f"✅ 已为「{label}」增加 {amount} 积分：{before} → {after}{note}"
+        if mode == "reduce":
+            note = "（只扣可用积分）" if before - amount < after else ""
+            return f"✅ 已为「{label}」减少 {amount} 积分：{before} → {after}{note}"
+        return f"✅ 已将「{label}」的积分设置为 {amount}：{before} → {after}"
+
+    def _points_usage(self, mode: str) -> str:
+        prefix = self._command_prefix()
+        name = {"add": "积分增加", "reduce": "积分减少", "set": "积分设置"}[mode]
+        return (
+            f"用法：{prefix}{name} <数量> [QQ号]\n"
+            "不填 QQ 号时，默认修改你自己的积分。\n"
+            f"数量范围 0-{self.points_api.max_points}。"
+        )
+
+    # ------------------------------------------------------------------
+    # Web API 注册
+    # ------------------------------------------------------------------
+    def _register_web_apis(self) -> None:
+        register = getattr(self.context, "register_web_api", None)
+        if register is None:
+            return
+        routes = (
+            (
+                f"/{PLUGIN_NAME}/overview",
+                self.panel.handle_overview,
+                ["GET"],
+                "积分概览",
+            ),
+            (
+                f"/{PLUGIN_NAME}/plugins",
+                self.panel.handle_plugins,
+                ["GET"],
+                "检测到的插件与链接状态",
+            ),
+            (
+                f"/{PLUGIN_NAME}/plugins/link",
+                self.panel.handle_link,
+                ["POST"],
+                "开关插件链接",
+            ),
+            (
+                f"/{PLUGIN_NAME}/plugins/<name>/config",
+                self.panel.handle_config_get,
+                ["GET"],
+                "读取插件配置",
+            ),
+            (
+                f"/{PLUGIN_NAME}/plugins/<name>/config",
+                self.panel.handle_config_post,
+                ["POST"],
+                "保存插件配置",
+            ),
+            (
+                f"/{PLUGIN_NAME}/reservations",
+                self.panel.handle_reservations,
+                ["GET"],
+                "预留列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/reservations/cleanup",
+                self.panel.handle_cleanup,
+                ["POST"],
+                "清理过期预留",
+            ),
+            (
+                f"/{PLUGIN_NAME}/reservations/<reservation_id>/release",
+                self.panel.handle_release,
+                ["POST"],
+                "手动释放预留",
+            ),
+        )
+        for route, handler, methods, desc in routes:
+            try:
+                register(route, handler, methods, desc)
+            except Exception:
+                logger.exception("积分：注册 Web API 失败：%s", route)
+
+
+def get_points_api(context: Context) -> PointsAPI | None:
+    """从 AstrBot 的 Context 取出积分接口。
+
+    其他插件也可以自行取::
+
+        meta = context.get_registered_star("astrbot_plugin_points")
+        api = meta.star_cls.points_api if meta and meta.star_cls else None
+    """
+    try:
+        metadata = context.get_registered_star(PLUGIN_NAME)
+    except Exception:
+        return None
+    if metadata is None or getattr(metadata, "activated", True) is False:
+        return None
+    star = getattr(metadata, "star_cls", None)
+    if star is None:
+        return None
+    return getattr(star, "points_api", None)

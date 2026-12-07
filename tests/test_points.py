@@ -1,0 +1,407 @@
+"""积分插件：签到、查询、管理指令与数据迁移测试。
+
+运行方式：
+
+    python tests/test_points.py -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import stub_astrbot  # noqa: E402
+
+stub_astrbot.install()
+logging.getLogger("astrbot-test").setLevel(logging.CRITICAL)
+
+import support  # noqa: E402
+
+main = support.load_main()
+
+DEFAULT_CONFIG = {
+    "checkin_points": 100,
+    "timezone": "Asia/Shanghai",
+    "max_points": 1_000_000,
+    "reservation_ttl_seconds": 600,
+    "managed_authors": ["zcz712"],
+}
+
+
+class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self._tmpdir = support.make_tmp_dir()
+        self.data_dir = (
+            self._tmpdir / "data" / "plugin_data" / "astrbot_plugin_points"
+        )
+        self._old_resolver = main._resolve_data_dir
+        main._resolve_data_dir = lambda: self.data_dir
+        self.context = support.FakeContext()
+        self.plugin = self.new_plugin()
+
+    async def asyncTearDown(self) -> None:
+        await self.plugin.terminate()
+        main._resolve_data_dir = self._old_resolver
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            support.TMP_ROOT.rmdir()
+
+    # ------------------------------------------------------------------
+    # 辅助
+    # ------------------------------------------------------------------
+    def new_plugin(self, **overrides):
+        config = stub_astrbot.AstrBotConfig(DEFAULT_CONFIG)
+        config.update(overrides)
+        return main.PointsPlugin(self.context, config)
+
+    @property
+    def data_file(self) -> Path:
+        return self.data_dir / "points.json"
+
+    @property
+    def links_file(self) -> Path:
+        return self.data_dir / "links.json"
+
+    def read_data(self) -> dict:
+        return support.read_json(self.data_file)
+
+    def event(self, text: str, **kwargs) -> support.FakeEvent:
+        kwargs.setdefault("message_str", text)
+        return support.FakeEvent(**kwargs)
+
+    def admin_event(self, text: str) -> support.FakeEvent:
+        return self.event(
+            text,
+            sender_id="90000",
+            sender_name="管理员",
+            umo="aiocqhttp:FriendMessage:90000",
+            admin=True,
+        )
+
+    async def checkin(self, event=None):
+        return await support.run_handler(
+            self.plugin.cmd_checkin, event or self.event("签到")
+        )
+
+    # ------------------------------------------------------------------
+    # 签到
+    # ------------------------------------------------------------------
+    async def test_checkin_awards_points(self):
+        texts = await self.checkin()
+        self.assertIn("签到成功", texts[0])
+        self.assertIn("获得 100 积分", texts[0])
+        self.assertIn("当前积分：100", texts[0])
+        self.assertIn("连续签到：1 天", texts[0])
+
+    async def test_checkin_only_once_per_day(self):
+        await self.checkin()
+        texts = await self.checkin()
+        self.assertIn("今天已经签到过啦", texts[0])
+        self.assertIn("当前积分：100", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10001"]["points"], 100)
+
+    async def test_checkin_is_per_user(self):
+        await self.checkin(self.event("签到", sender_id="10001"))
+        await self.checkin(
+            self.event("签到", sender_id="10002", umo="aiocqhttp:FriendMessage:10002")
+        )
+        data = self.read_data()
+        self.assertEqual(data["users"]["aiocqhttp:10001"]["points"], 100)
+        self.assertEqual(data["users"]["aiocqhttp:10002"]["points"], 100)
+
+    async def test_points_shared_across_private_and_group(self):
+        await self.checkin(self.event("签到", umo="aiocqhttp:FriendMessage:10001"))
+        texts = await support.run_handler(
+            self.plugin.cmd_points,
+            self.event("积分", umo="aiocqhttp:GroupMessage:55555"),
+        )
+        self.assertIn("我的积分：100", texts[0])
+        texts = await self.checkin(
+            self.event("签到", umo="aiocqhttp:GroupMessage:55555")
+        )
+        self.assertIn("今天已经签到过啦", texts[0])
+
+    async def test_checkin_points_hot_config(self):
+        self.plugin.config["checkin_points"] = 7
+        texts = await self.checkin()
+        self.assertIn("获得 7 积分", texts[0])
+
+    async def test_checkin_capped_at_max_points(self):
+        await self.plugin.points_api.set_points("10001", 999_999)
+        texts = await self.checkin()
+        self.assertIn("获得 1 积分", texts[0])
+        self.assertEqual(
+            self.read_data()["users"]["aiocqhttp:10001"]["points"], 1_000_000
+        )
+
+    # ------------------------------------------------------------------
+    # 积分查询
+    # ------------------------------------------------------------------
+    async def test_points_query_shows_available_and_frozen(self):
+        await self.plugin.points_api.set_points("10001", 100)
+        await self.plugin.points_api.reserve_points("10001", 30, "res-1")
+        texts = await support.run_handler(self.plugin.cmd_points, self.event("积分"))
+        self.assertIn("我的积分：100", texts[0])
+        self.assertIn("可用积分：70", texts[0])
+        self.assertIn("冻结积分：30", texts[0])
+        self.assertIn("今日签到：未签到", texts[0])
+
+    async def test_points_query_after_checkin(self):
+        await self.checkin()
+        texts = await support.run_handler(self.plugin.cmd_points, self.event("积分"))
+        self.assertIn("今日签到：已签到", texts[0])
+        self.assertIn("累计签到：1 次", texts[0])
+
+    # ------------------------------------------------------------------
+    # 管理指令
+    # ------------------------------------------------------------------
+    async def test_admin_add_points_to_self(self):
+        await self.checkin(self.admin_event("签到"))
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 50")
+        )
+        self.assertIn("已为「你」增加 50 积分", texts[0])
+        self.assertIn("100 → 150", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:90000"]["points"], 150)
+
+    async def test_admin_add_points_to_other_qq(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 30 10002")
+        )
+        self.assertIn("已为「QQ 10002」增加 30 积分", texts[0])
+        self.assertIn("0 → 30", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10002"]["points"], 30)
+
+    async def test_admin_reduce_points_not_below_zero(self):
+        await support.run_handler(
+            self.plugin.cmd_points_set, self.admin_event("积分设置 10 10002")
+        )
+        texts = await support.run_handler(
+            self.plugin.cmd_points_reduce, self.admin_event("积分减少 50 10002")
+        )
+        self.assertIn("10 → 0", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10002"]["points"], 0)
+
+    async def test_admin_set_points_overwrites(self):
+        await support.run_handler(
+            self.plugin.cmd_points_set, self.admin_event("积分设置 88 10002")
+        )
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10002"]["points"], 88)
+        texts = await support.run_handler(
+            self.plugin.cmd_points_set, self.admin_event("积分设置 0 10002")
+        )
+        self.assertIn("88 → 0", texts[0])
+
+    async def test_admin_points_accept_full_key_and_at_prefix(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add,
+            self.admin_event("积分增加 20 aiocqhttp:10003"),
+        )
+        self.assertIn("已为「QQ 10003」增加 20 积分", texts[0])
+        await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 5 @10004")
+        )
+        data = self.read_data()
+        self.assertEqual(data["users"]["aiocqhttp:10003"]["points"], 20)
+        self.assertEqual(data["users"]["aiocqhttp:10004"]["points"], 5)
+
+    async def test_admin_points_capped_at_max(self):
+        await support.run_handler(
+            self.plugin.cmd_points_set,
+            self.admin_event(f"积分设置 {main.DEFAULT_MAX_POINTS} 10005"),
+        )
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 10 10005")
+        )
+        self.assertIn("积分上限", texts[0])
+        self.assertEqual(
+            self.read_data()["users"]["aiocqhttp:10005"]["points"],
+            main.DEFAULT_MAX_POINTS,
+        )
+
+    async def test_admin_points_requires_admin(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.event("积分增加 50 10002")
+        )
+        self.assertIn("只有管理员", texts[0])
+        self.assertFalse(self.data_file.exists())
+
+    async def test_admin_points_invalid_amount(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 abc")
+        )
+        self.assertIn("用法", texts[0])
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 99999999")
+        )
+        self.assertIn("数量不能超过", texts[0])
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加")
+        )
+        self.assertIn("用法", texts[0])
+
+    async def test_admin_points_invalid_target(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 10 aiocqhttp:")
+        )
+        self.assertIn("QQ 号格式不正确", texts[0])
+
+    # ------------------------------------------------------------------
+    # 预留保护
+    # ------------------------------------------------------------------
+    async def test_reduce_points_cannot_touch_reserved(self):
+        await self.plugin.points_api.set_points("10001", 100)
+        await self.plugin.points_api.reserve_points("10001", 40, "res-1")
+        texts = await support.run_handler(
+            self.plugin.cmd_points_reduce, self.admin_event("积分减少 80 10001")
+        )
+        self.assertIn("100 → 40", texts[0])
+        self.assertIn("只扣可用积分", texts[0])
+
+    async def test_set_points_below_reserved_fails(self):
+        await self.plugin.points_api.set_points("10001", 100)
+        await self.plugin.points_api.reserve_points("10001", 30, "res-1")
+        texts = await support.run_handler(
+            self.plugin.cmd_points_set, self.admin_event("积分设置 10 10001")
+        )
+        self.assertIn("调整积分失败", texts[0])
+        self.assertIn("冻结积分", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10001"]["points"], 100)
+
+    async def test_admin_command_uses_points_api(self):
+        await support.run_handler(
+            self.plugin.cmd_points_add, self.admin_event("积分增加 7 10002")
+        )
+        self.assertEqual(await self.plugin.points_api.get_points("10002"), 7)
+
+    # ------------------------------------------------------------------
+    # 持久化 / 迁移 / 链接
+    # ------------------------------------------------------------------
+    async def test_data_persists_across_plugin_instances(self):
+        await self.checkin()
+        other = self.new_plugin()
+        texts = await support.run_handler(other.cmd_points, self.event("积分"))
+        self.assertIn("我的积分：100", texts[0])
+
+    async def test_corrupt_data_file_is_quarantined(self):
+        self.data_file.parent.mkdir(parents=True, exist_ok=True)
+        self.data_file.write_text("{ 这不是合法 JSON", encoding="utf-8")
+        await self.checkin()
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10001"]["points"], 100)
+        broken = list(self.data_file.parent.glob("points.json.broken-*"))
+        self.assertEqual(len(broken), 1)
+
+    async def test_no_temp_file_left_behind(self):
+        await self.checkin()
+        leftovers = list(self.data_dir.glob("*.tmp"))
+        self.assertEqual(leftovers, [])
+
+    async def test_links_transaction(self):
+        async with self.plugin.store.links_transaction() as data:
+            data.setdefault("links", {})["astrbot_plugin_echo_cave"] = True
+        links = await self.plugin.store.read_links()
+        self.assertTrue(links["links"]["astrbot_plugin_echo_cave"])
+        self.assertTrue(self.links_file.exists())
+
+    async def test_migrate_legacy_users(self):
+        legacy_dir = self.data_dir.parent / "astrbot_plugin_echo_cave"
+        legacy_dir.mkdir(parents=True)
+        legacy_file = legacy_dir / "echo_cave.json"
+        legacy_file.write_text(
+            '{"schema_version": 2, "users": {'
+            '"aiocqhttp:10001": {"points": 120, "last_checkin": "2026-12-06", '
+            '"streak": 3, "total_checkin": 12}}, "echoes": {}}',
+            encoding="utf-8",
+        )
+        await self.plugin.initialize()
+        data = self.read_data()
+        user = data["users"]["aiocqhttp:10001"]
+        self.assertEqual(user["points"], 120)
+        self.assertEqual(user["reserved"], 0)
+        self.assertEqual(user["last_checkin"], "2026-12-06")
+        self.assertEqual(user["streak"], 3)
+        self.assertEqual(user["total_checkin"], 12)
+        # 只读迁移：旧文件保持原样
+        self.assertTrue(legacy_file.exists())
+
+    async def test_migrate_does_not_overwrite_existing_points(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_file.write_text(
+            '{"schema_version": 1, "users": {"aiocqhttp:10001": {"points": 5}}, '
+            '"reservations": {}}',
+            encoding="utf-8",
+        )
+        legacy_dir = self.data_dir.parent / "astrbot_plugin_echo_cave"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "echo_cave.json").write_text(
+            '{"users": {"aiocqhttp:10001": {"points": 999}}}', encoding="utf-8"
+        )
+        await self.plugin.initialize()
+        self.assertEqual(
+            self.read_data()["users"]["aiocqhttp:10001"]["points"], 5
+        )
+
+    async def test_migrate_from_archived_legacy_file(self):
+        legacy_dir = self.data_dir.parent / "astrbot_plugin_echo_cave"
+        legacy_dir.mkdir(parents=True)
+        (legacy_dir / "echo_cave.json.migrated-20261207120000").write_text(
+            '{"users": {"aiocqhttp:10002": {"points": 42}}}', encoding="utf-8"
+        )
+        await self.plugin.initialize()
+        self.assertEqual(
+            self.read_data()["users"]["aiocqhttp:10002"]["points"], 42
+        )
+
+    async def test_archive_when_echoes_file_also_exists(self):
+        legacy_dir = self.data_dir.parent / "astrbot_plugin_echo_cave"
+        legacy_dir.mkdir(parents=True)
+        legacy_file = legacy_dir / "echo_cave.json"
+        legacy_file.write_text(
+            '{"users": {"aiocqhttp:10001": {"points": 10}}, "echoes": {}}',
+            encoding="utf-8",
+        )
+        (legacy_dir / "echoes.json").write_text("{}", encoding="utf-8")
+        await self.plugin.initialize()
+        self.assertFalse(legacy_file.exists())
+        archived = list(legacy_dir.glob("echo_cave.json.migrated-*"))
+        self.assertEqual(len(archived), 1)
+
+    # ------------------------------------------------------------------
+    # 对外接口
+    # ------------------------------------------------------------------
+    async def test_get_points_api_helper(self):
+        from types import SimpleNamespace
+
+        self.context.registered["astrbot_plugin_points"] = SimpleNamespace(
+            activated=True, star_cls=self.plugin
+        )
+        self.assertIs(main.get_points_api(self.context), self.plugin.points_api)
+
+    async def test_get_points_api_helper_returns_none(self):
+        from types import SimpleNamespace
+
+        self.assertIsNone(main.get_points_api(self.context))
+        self.context.registered["astrbot_plugin_points"] = SimpleNamespace(
+            activated=False, star_cls=self.plugin
+        )
+        self.assertIsNone(main.get_points_api(self.context))
+        self.context.registered["astrbot_plugin_points"] = SimpleNamespace(
+            activated=True, star_cls=None
+        )
+        self.assertIsNone(main.get_points_api(self.context))
+
+    async def test_web_routes_registered(self):
+        routes = [item[0] for item in self.context.web_routes]
+        self.assertIn("/astrbot_plugin_points/overview", routes)
+        self.assertIn("/astrbot_plugin_points/plugins", routes)
+        self.assertIn("/astrbot_plugin_points/plugins/<name>/config", routes)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

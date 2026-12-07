@@ -1,0 +1,17 @@
+name: astrbot_plugin_points
+display_name: 积分中心
+short_desc: 签到 · 积分 · 预留/结算 API · 图形化插件管理面板
+desc: 独立积分系统，提供每日签到、积分查询与管理员加减设置；对外暴露可被任意插件调用的积分接口，支持预留/结算（reserve/commit）与过期回收。内置「积分中心」页面，可检测作者命中的其他插件、逐个开关链接并在线编辑其配置。
+version: v1.0.0
+author: zcz712
+contributors:
+  - name: 涨伥子
+    contact:
+      homepage: https://github.com/zcz712
+repo: https://github.com/zcz712/astrbot_plugin_points
+astrbot_version: ">=4.30.0"
+views:
+  - name: points-panel
+    target: plugin_page
+    title: 积分中心
+    description: 积分概览、插件链接与配置管理

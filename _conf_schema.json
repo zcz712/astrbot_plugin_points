@@ -1,0 +1,45 @@
+{
+  "checkin_points": {
+    "type": "int",
+    "description": "每日签到获得的积分",
+    "default": 10,
+    "slider": {
+      "min": 0,
+      "max": 100,
+      "step": 1
+    }
+  },
+  "timezone": {
+    "type": "string",
+    "description": "签到判定使用的时区",
+    "hint": "IANA 时区名，例如 Asia/Shanghai。留空则使用服务器系统时区。",
+    "default": ""
+  },
+  "max_points": {
+    "type": "int",
+    "description": "单用户积分上限",
+    "default": 1000000,
+    "slider": {
+      "min": 1,
+      "max": 10000000,
+      "step": 1000
+    }
+  },
+  "reservation_ttl_seconds": {
+    "type": "int",
+    "description": "预留过期秒数",
+    "hint": "调用方预留积分后，超过该时间仍未结算会自动归还。默认 600 秒（10 分钟）。",
+    "default": 600,
+    "slider": {
+      "min": 10,
+      "max": 3600,
+      "step": 10
+    }
+  },
+  "managed_authors": {
+    "type": "list",
+    "description": "面板允许检测/链接的插件作者",
+    "hint": "默认只展示作者为 zcz712 的插件。每行一个作者名。",
+    "default": ["zcz712"]
+  }
+}

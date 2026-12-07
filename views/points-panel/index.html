@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>积分中心</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="page">
+      <header class="page-header">
+        <div>
+          <h1>积分中心</h1>
+          <p class="subtitle">签到、积分、插件链接与预留维护</p>
+        </div>
+        <button id="refresh-btn" class="btn btn-ghost" type="button">
+          刷新
+        </button>
+      </header>
+
+      <section class="cards" id="overview">
+        <article class="card">
+          <span class="card-label">用户数</span>
+          <strong class="card-value" id="stat-users">-</strong>
+        </article>
+        <article class="card">
+          <span class="card-label">总积分</span>
+          <strong class="card-value" id="stat-points">-</strong>
+        </article>
+        <article class="card">
+          <span class="card-label">冻结积分</span>
+          <strong class="card-value" id="stat-reserved">-</strong>
+        </article>
+        <article class="card">
+          <span class="card-label">待结算预留</span>
+          <strong class="card-value" id="stat-held">-</strong>
+        </article>
+        <article class="card">
+          <span class="card-label">已链接插件</span>
+          <strong class="card-value" id="stat-linked">-</strong>
+        </article>
+      </section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="links" role="tab">插件链接</button>
+        <button class="tab" data-tab="config" role="tab">已链接配置</button>
+        <button class="tab" data-tab="maintenance" role="tab">维护</button>
+      </nav>
+
+      <main>
+        <section class="panel active" id="panel-links">
+          <div class="panel-head">
+            <h2>插件链接</h2>
+            <p class="muted" id="managed-authors"></p>
+          </div>
+          <div id="plugin-list" class="plugin-list">
+            <p class="empty">加载中…</p>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-config">
+          <div class="config-layout">
+            <aside class="config-sidebar">
+              <h2>已链接插件</h2>
+              <div id="config-plugin-list" class="config-plugin-list">
+                <p class="empty">暂无已链接插件</p>
+              </div>
+            </aside>
+            <div class="config-main">
+              <div class="panel-head">
+                <h2 id="config-title">选择左侧插件</h2>
+                <input
+                  id="config-search"
+                  class="input"
+                  type="search"
+                  placeholder="搜索配置项…"
+                  autocomplete="off"
+                />
+              </div>
+              <p class="muted" id="config-message"></p>
+              <form id="config-form" class="config-form"></form>
+              <div class="form-actions" id="config-actions" hidden>
+                <button class="btn btn-primary" type="submit" form="config-form">
+                  保存配置
+                </button>
+                <button class="btn btn-ghost" type="button" id="config-cancel">
+                  取消
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="panel-maintenance">
+          <div class="panel-head">
+            <h2>预留维护</h2>
+            <button class="btn btn-ghost" type="button" id="cleanup-btn">
+              立即清理过期预留
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>预留 ID</th>
+                  <th>用户</th>
+                  <th>金额</th>
+                  <th>状态</th>
+                  <th>创建时间</th>
+                  <th>过期时间</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="reservation-body">
+                <tr>
+                  <td colspan="7" class="empty">加载中…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <script src="app.js"></script>
+  </body>
+</html>

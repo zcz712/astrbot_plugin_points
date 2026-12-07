@@ -1,0 +1,169 @@
+# astrbot_plugin_points（积分中心）
+
+独立积分系统 AstrBot 插件：每日签到、积分查询、管理员调整，并提供可被任意插件调用的
+**预留 / 结算（reserve / commit）** 积分接口与图形化「积分中心」页面。
+
+> 本插件从 `astrbot_plugin_echo_cave` v1.4.2 拆分而来。升级到回声洞 v2.0.0 前，
+> 请先安装本插件并按「升级与数据迁移」一节操作。
+
+## 功能
+
+- `/签到`（`/打卡`）：每天一次，按配置奖励积分，自动累计连续签到天数；
+- `/积分`（`/我的积分`）：总积分、可用积分、冻结积分与签到状态；
+- `/积分增加|减少|设置`：管理员调整指定用户积分，受冻结预留保护；
+- 对外 `points_api`：供其他插件查询、增减、预留、结算积分（API v2）；
+- 「积分中心」页面：
+  - 检测作者命中 `managed_authors` 的其他插件；
+  - 逐个插件开关「链接」；
+  - 在线读取 / 保存这些插件的配置（secret 字段永不回显）；
+  - 查看预留记录、清理过期预留、手动释放。
+
+## 安装
+
+1. 将本目录放到 AstrBot 的 `data/plugins/astrbot_plugin_points/`；
+2. 在 WebUI 插件管理里启用；
+3. 打开插件页面「积分中心」，或直接使用聊天指令。
+
+依赖：AstrBot `>=4.30.0`（独立插件页面 / Web API）。仅使用 Python 标准库；
+Windows 上建议安装 `tzdata` 以解析 IANA 时区。
+
+## 指令
+
+| 指令 | 权限 | 说明 |
+| --- | --- | --- |
+| `/签到`（`/打卡`） | 所有人 | 每日签到领取积分，同一自然日仅一次 |
+| `/积分`（`/我的积分`） | 所有人 | 总积分 / 可用 / 冻结 / 签到状态 |
+| `/积分增加 数量 [QQ号]` | 管理员 | 增加积分，超过上限截断 |
+| `/积分减少 数量 [QQ号]` | 管理员 | 减少积分，只扣可用部分 |
+| `/积分设置 数量 [QQ号]` | 管理员 | 设置总积分，不能低于冻结值 |
+
+`[QQ号]` 留空表示自己，支持 `@号码`、`平台:号码` 与完整键 `aiocqhttp:123456`。
+
+## 配置
+
+| 配置项 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `checkin_points` | int | 10 | 每日签到积分 |
+| `timezone` | string | 空 | 签到判定时区（IANA 名，如 `Asia/Shanghai`） |
+| `max_points` | int | 1000000 | 单用户积分上限 |
+| `reservation_ttl_seconds` | int | 600 | 预留过期秒数 |
+| `managed_authors` | list | `["zcz712"]` | 面板允许检测/链接的插件作者 |
+
+## 数据
+
+数据位于 `data/plugin_data/astrbot_plugin_points/`：
+
+- `points.json`：用户积分与预留记录；
+- `links.json`：插件链接状态。
+
+不变式：
+
+- `0 <= reserved <= points`；
+- 预留状态只可能是 `held / committed / released / expired`；
+- `committed / released / expired` 为终态，重复结算或释放不会重复扣款；
+- `reservations` 只保留最近 500 条终态记录，`held` 永不清理；
+- 写入使用临时文件 + `os.replace`，并 `fsync`；文件损坏会改名为 `*.broken-<时间戳>`。
+
+## 对外积分 API（API v2）
+
+其他插件通过插件注册表取得实例：
+
+```python
+meta = context.get_registered_star("astrbot_plugin_points")
+api = meta.star_cls.points_api if meta and meta.star_cls else None
+if api is not None:
+    balance = await api.get_points("123456")
+```
+
+也可以：
+
+```python
+from astrbot_plugin_points.main import get_points_api
+
+api = get_points_api(context)
+```
+
+常用方法：
+
+```python
+API_VERSION = 2
+
+await api.get_points(user_id, platform="aiocqhttp")          # 总积分
+await api.get_available_points(user_id)                       # 可用积分
+await api.get_profile(user_id)                                # 完整档案
+await api.add_points(user_id, 100)
+await api.reduce_points(user_id, 30)
+await api.set_points(user_id, 500)
+
+await api.reserve_points(user_id, 30, request_id="order-1", reason="echo_submit")
+await api.commit_reservation("order-1")
+await api.release_reservation("order-1", reason="cancelled")
+await api.get_reservation("order-1")
+await api.is_linked("astrbot_plugin_echo_cave")
+```
+
+预留语义：
+
+- `reserve_points` 冻结积分：`points` 不变，`reserved` 增加，`available` 减少；
+- `commit_reservation` 真正扣分：`points -= amount`，`reserved -= amount`；
+- `release_reservation` 归还冻结金额，不改变总积分；
+- 同一个 `request_id` 重复 `reserve` 是幂等的，不会重复冻结；
+- 超过 `expires_at` 的 `held` 预留会被后台任务（每 60 秒）或下一次 `reserve`
+  惰性回收为 `expired`；
+- 余额不足抛 `InsufficientPointsError`，预留不存在抛 `ReservationNotFoundError`，
+  `request_id` 冲突抛 `ReservationConflictError`，其余参数/状态错误抛
+  `PointsAPIError`。
+
+## 积分中心页面
+
+页面通过 AstrBot 独立插件页面 Bridge 调用本插件注册的 Web API：
+
+| 方法 | 路由 | 作用 |
+| --- | --- | --- |
+| GET | `/astrbot_plugin_points/overview` | 概览统计 |
+| GET | `/astrbot_plugin_points/plugins` | 检测到的插件与链接状态 |
+| POST | `/astrbot_plugin_points/plugins/link` | 开关链接 |
+| GET/POST | `/astrbot_plugin_points/plugins/<name>/config` | 读取 / 保存插件配置 |
+| GET | `/astrbot_plugin_points/reservations` | 预留列表 |
+| POST | `/astrbot_plugin_points/reservations/cleanup` | 清理过期预留 |
+| POST | `/astrbot_plugin_points/reservations/<id>/release` | 手动释放预留 |
+
+安全约束：
+
+- 页面在 WebUI 登录后打开，后端仍校验 `request.username`，未登录返回 401；
+- 只能操作 `managed_authors` 内的插件，且不能操作自己；
+- 配置保存只接受该插件 `_conf_schema.json` 声明的 key，并按类型校验；
+- `secret` 字段不回显原值，留空表示不修改；
+- 插件名来自 `context.get_all_stars()`，不接受任意路径。
+
+## 升级与数据迁移（从回声洞 v1.4.2）
+
+1. **备份**整个 `data/plugin_data/` 与 `data/config/astrbot_plugin_echo_cave_config.json`；
+2. 先安装并启动本插件。首次启动会从
+   `data/plugin_data/astrbot_plugin_echo_cave/echo_cave.json` 读取 `users`，
+   写入 `points.json`（旧文件保持只读，不改名）；
+3. 在回声洞插件配置里重新填写 `require_points`（默认开启），并按需填写
+   `timezone`；`checkin_points` 现在归本插件；
+4. 再启动回声洞 v2.0.0。两边新文件都存在后，旧 `echo_cave.json` 会被自动改名为
+   `echo_cave.json.migrated-<时间戳>` 归档。
+
+说明：
+
+- 旧用户的 `points / last_checkin / streak / total_checkin` 原样保留，`reserved` 补 0；
+- 只装了其中一边时不会归档旧文件，避免另一边的数据丢失；
+- 回滚前请备份 `plugin_data` 与 `data/config`；拆分后新增数据不会自动合并回旧文件。
+
+## 测试
+
+```bash
+python tests/test_points.py -v
+python tests/test_api.py -v
+python tests/test_reservations.py -v
+python tests/test_panel_api.py -v
+```
+
+测试使用 `tests/stub_astrbot.py` 提供的 AstrBot 模块桩，不依赖 AstrBot 本体。
+
+## License
+
+MIT
