@@ -3,8 +3,10 @@
 独立积分系统 AstrBot 插件：每日签到、积分查询、管理员调整，并提供可被任意插件调用的
 **预留 / 结算（reserve / commit）** 积分接口与图形化「积分中心」页面。
 
-> 本插件从 `astrbot_plugin_echo_cave` v1.4.2 拆分而来。升级到回声洞 v2.0.0 前，
+> 本插件从 `astrbot_plugin_echo_cave` v1.4.2 拆分而来。升级回声洞前，
 > 请先安装本插件并按「升级与数据迁移」一节操作。
+> 回声洞 v2.1.0 起市场名为 `astrbot_plugin_echo_chamber`，数据目录仍沿用
+> `astrbot_plugin_echo_cave`，因此本插件的旧数据迁移逻辑不变。
 
 ## 功能
 
@@ -99,7 +101,7 @@ await api.reserve_points(user_id, 30, request_id="order-1", reason="echo_submit"
 await api.commit_reservation("order-1")
 await api.release_reservation("order-1", reason="cancelled")
 await api.get_reservation("order-1")
-await api.is_linked("astrbot_plugin_echo_cave")
+await api.is_linked("astrbot_plugin_echo_chamber")
 ```
 
 预留语义：
@@ -144,7 +146,8 @@ await api.is_linked("astrbot_plugin_echo_cave")
    写入 `points.json`（旧文件保持只读，不改名）；
 3. 在回声洞插件配置里重新填写 `require_points`（默认开启），并按需填写
    `timezone`；`checkin_points` 现在归本插件；
-4. 再启动回声洞 v2.0.0。两边新文件都存在后，旧 `echo_cave.json` 会被自动改名为
+4. 再启动回声洞 v2（v2.1.0 起市场名为 `astrbot_plugin_echo_chamber`）。
+   两边新文件都存在后，旧 `echo_cave.json` 会被自动改名为
    `echo_cave.json.migrated-<时间戳>` 归档。
 
 说明：

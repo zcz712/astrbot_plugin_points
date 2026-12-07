@@ -34,7 +34,7 @@
 
 ``links.json`` 只保存「插件名 → 是否已链接」::
 
-    {"schema_version": 1, "links": {"astrbot_plugin_echo_cave": true}}
+    {"schema_version": 1, "links": {"astrbot_plugin_echo_chamber": true}}
 
 链接状态单独放一个文件，避免动态插件名污染插件配置 schema。
 """
