@@ -20,38 +20,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-try:
-    from astrbot.api import logger
-except ImportError:  # pragma: no cover - 测试桩
-    import logging
-
-    logger = logging.getLogger("astrbot-test")
-
-try:
-    from astrbot.api.web import error_response, json_response
-except ImportError:  # pragma: no cover - 测试桩会提供同名 helper
-
-    class _SimpleResponse:
-        def __init__(self, data: Any, status_code: int = 200) -> None:
-            self.data = data
-            self.status_code = status_code
-
-    def json_response(data: Any, status_code: int = 200) -> _SimpleResponse:
-        return _SimpleResponse(data, status_code)
-
-    def error_response(message: str, status_code: int = 400) -> _SimpleResponse:
-        return _SimpleResponse({"error": message}, status_code)
-
+from astrbot.api import logger
+from astrbot.api.web import error_response, json_response, request
 
 PLUGIN_NAME = "astrbot_plugin_points"
 
 
 def _default_request() -> Any:
     """返回当前请求上下文代理；测试里会被替换成假对象。"""
-    try:
-        from astrbot.api.web import request
-    except ImportError:  # pragma: no cover
-        return None
     return request
 
 
