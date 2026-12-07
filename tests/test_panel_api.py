@@ -304,6 +304,21 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         response = await self.panel.handle_release("r1")
         self.assertEqual(response.status_code, 400)
 
+    # ------------------------------------------------------------------
+    # 页面资源
+    # ------------------------------------------------------------------
+    async def test_panel_page_uses_module_script_and_waits_for_bridge(self):
+        """AstrBot 把 Bridge SDK 注入到 </body> 前，普通脚本会先于 SDK 执行。"""
+        html = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn('type="module"', html)
+        script = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("AstrBotPluginView", script)
+        self.assertIn("waitForBridge", script)
+
 
 class FakeClock:
     def __init__(self, moment: datetime) -> None:

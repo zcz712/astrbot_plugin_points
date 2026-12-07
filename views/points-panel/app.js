@@ -2,7 +2,9 @@
 (function () {
   "use strict";
 
-  const bridge = window.AstrBotPluginView || window.AstrBotPluginPage || null;
+  const bridgeCandidates = () =>
+    window.AstrBotPluginView || window.AstrBotPluginPage || null;
+  let bridge = bridgeCandidates();
   const state = {
     plugins: [],
     selected: null,
@@ -439,10 +441,21 @@
     $("#config-search").addEventListener("input", applySearch);
   }
 
+  async function waitForBridge(timeoutMs = 4000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!bridge && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      bridge = bridgeCandidates();
+    }
+    return bridge;
+  }
+
   async function boot() {
-    if (!bridge) {
+    if (!(await waitForBridge())) {
       $("#plugin-list").innerHTML =
-        '<p class="empty">未检测到 AstrBot 插件页面 Bridge，请从 WebUI 的插件页面打开本页。</p>';
+        '<p class="empty">未检测到 AstrBot 插件页面 Bridge，无法读取积分数据。<br>' +
+        "请确认 AstrBot >= 4.30，并从 WebUI 的插件页打开本页；" +
+        "如果已经是从插件页打开，请重载插件后刷新页面。</p>";
       return;
     }
     try {
@@ -455,5 +468,9 @@
     await refreshAll();
   }
 
-  document.addEventListener("DOMContentLoaded", boot);
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot);
+  } else {
+    boot();
+  }
 })();
