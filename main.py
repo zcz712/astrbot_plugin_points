@@ -72,6 +72,9 @@ except ImportError:  # pragma: no cover - 以顶层模块加载时（例如单�
 PLUGIN_NAME = STORE_PLUGIN_NAME
 
 _AMOUNT_SEPARATOR_RE = re.compile(r"[，,_\s]")
+# AstrBot 渲染的 @ 提及可能是「@昵称(QQ号)」或 CQ 码
+_MENTION_ID_RE = re.compile(r"[\(（]\s*(\d{5,12})\s*[\)）]\s*$")
+_CQ_AT_RE = re.compile(r"\[CQ:at,qq=(\d+)\]", re.IGNORECASE)
 
 try:  # 兼容旧版数据目录解析函数的名字
     from astrbot.core.utils.astrbot_path import (  # noqa: F401
@@ -125,6 +128,10 @@ class PointsPlugin(Star):
         if migrated:
             logger.info("积分：首次启动迁移了 %s 个旧用户。", migrated)
         archive_legacy_file(self._data_dir)
+        if self._store.path.exists():
+            # 触发一次读改写，把旧版 @昵称(QQ) 伪用户在启动时合并落盘
+            async with self._store.transaction():
+                pass
         if self._expiry_task is None or self._expiry_task.done():
             self._expiry_task = asyncio.create_task(self._expiry_loop())
         logger.info("积分插件已加载，数据目录：%s", self._data_dir)
@@ -248,16 +255,82 @@ class PointsPlugin(Star):
         return value if 0 <= value <= maximum else None
 
     def _resolve_target_key(self, event: AstrMessageEvent, token: str) -> str | None:
-        token = token.strip().lstrip("@").strip().replace("：", ":")
-        if not token or token in {"我", "自己", "me", "self"}:
+        raw = token.strip()
+        platform = event.get_platform_id() or event.get_platform_name()
+        stripped = raw.lstrip("@＠").strip()
+        if not stripped or stripped in {"我", "自己", "me", "self"}:
             return self._user_key(event)
+
+        token = stripped.replace("：", ":")
+
+        # CQ 码形式：[CQ:at,qq=123456]
+        cq_match = _CQ_AT_RE.search(token)
+        if cq_match:
+            return f"{platform}:{cq_match.group(1)}"
+
+        # 「平台:号码」形式，允许号码部分带 @昵称(QQ号)
         if ":" in token:
-            platform, _, uid = token.partition(":")
-            platform, uid = platform.strip(), uid.strip()
-            if not platform or not uid:
+            platform_name, _, uid = token.partition(":")
+            platform_name, uid = platform_name.strip(), uid.strip()
+            if not platform_name or not uid:
                 return None
-            return f"{platform}:{uid}"
-        return f"{event.get_platform_id() or event.get_platform_name()}:{token}"
+            mention_match = _MENTION_ID_RE.search(uid)
+            if mention_match:
+                uid = mention_match.group(1)
+            return f"{platform_name}:{uid}"
+
+        # AstrBot 常见渲染形式：@昵称(123456) / 昵称(123456)
+        mention_match = _MENTION_ID_RE.search(token)
+        if mention_match:
+            return f"{platform}:{mention_match.group(1)}"
+
+        # 纯数字：@123456 或 123456
+        if token.isdigit():
+            return f"{platform}:{token}"
+
+        # 仅写了 @昵称：从消息链的 At 组件里取真实 QQ 号
+        if raw.startswith(("@", "＠")):
+            mentioned = self._mention_target(event, token)
+            return f"{platform}:{mentioned}" if mentioned else None
+
+        # 非 QQ 平台允许非数字 ID；aiocqhttp 的 ID 必须是数字，避免造出伪用户
+        if platform == "aiocqhttp":
+            return None
+        return f"{platform}:{token}"
+
+    @staticmethod
+    def _mention_ids(event: AstrMessageEvent) -> list[tuple[str, str]]:
+        """从消息链里提取 (QQ号, 昵称) 列表。"""
+        try:
+            components = event.get_messages()
+        except Exception:
+            return []
+        mentions: list[tuple[str, str]] = []
+        for component in components or []:
+            kind = type(component).__name__
+            if kind not in ("At", "AtAll") and not kind.endswith("At"):
+                continue
+            qq = getattr(component, "qq", None)
+            if qq is None or str(qq).lower() == "all":
+                continue
+            name = str(getattr(component, "name", "") or "").strip()
+            mentions.append((str(qq), name))
+        return mentions
+
+    def _mention_target(self, event: AstrMessageEvent, name: str) -> str | None:
+        mentions = self._mention_ids(event)
+        if not mentions:
+            return None
+        for qq, mention_name in mentions:
+            if mention_name and (
+                mention_name == name
+                or mention_name in name
+                or name in mention_name
+            ):
+                return qq
+        if len(mentions) == 1 and not mentions[0][1]:
+            return mentions[0][0]
+        return None
 
     def _target_label(self, event: AstrMessageEvent, key: str) -> str:
         if key == self._user_key(event):

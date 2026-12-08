@@ -46,6 +46,14 @@ class FakeResult:
         self.text = text
 
 
+class FakeAt:
+    """AstrBot At 组件的最小替身。"""
+
+    def __init__(self, qq: str, name: str = "") -> None:
+        self.qq = qq
+        self.name = name
+
+
 class FakeEvent:
     def __init__(
         self,
@@ -54,12 +62,14 @@ class FakeEvent:
         sender_name: str = "小明",
         umo: str = "aiocqhttp:FriendMessage:10001",
         admin: bool = False,
+        messages: list | None = None,
     ) -> None:
         self.message_str = message_str
         self._sender_id = sender_id
         self._sender_name = sender_name
         self._umo = umo
         self._admin = admin
+        self._messages = list(messages or [])
         self.role = "admin" if admin else "member"
 
     def get_sender_id(self) -> str:
@@ -76,6 +86,9 @@ class FakeEvent:
 
     def get_group_id(self) -> str:
         return self._umo.split(":", 2)[2] if "GroupMessage" in self._umo else ""
+
+    def get_messages(self) -> list:
+        return list(self._messages)
 
     @property
     def unified_msg_origin(self) -> str:

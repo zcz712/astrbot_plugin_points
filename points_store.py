@@ -44,6 +44,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -63,6 +64,12 @@ MAX_USER_ID_LENGTH = 64
 MAX_TERMINAL_RESERVATIONS = 500
 
 RESERVATION_STATUSES = ("held", "committed", "released", "expired")
+
+# v1.0.2 及之前，管理员用 @昵称 指定目标时可能把「昵称(QQ)」整体当成用户 ID，
+# 生成 aiocqhttp:昵称(123456) 这类伪用户。加载时把它们合并回 aiocqhttp:123456。
+_MENTION_USER_KEY_RE = re.compile(
+    r"^aiocqhttp:(?P<name>.*?)[\(（](?P<uid>\d{5,12})[\)）]$"
+)
 
 
 def resolve_data_dir() -> Path:
@@ -162,6 +169,62 @@ def _normalize_reservations(raw: Any) -> dict[str, Any]:
     return cleaned
 
 
+def _repair_mention_user_keys(data: dict[str, Any]) -> int:
+    """把旧版 @昵称(QQ) 误生成的伪用户合并回真实 QQ 号。
+
+    仅处理 ``aiocqhttp:`` 平台；真实 QQ 号一定是纯数字，不会与昵称括号形式冲突。
+    """
+    users = data.get("users")
+    if not isinstance(users, dict):
+        return 0
+
+    renames: dict[str, str] = {}
+    for old_key in list(users):
+        match = _MENTION_USER_KEY_RE.match(str(old_key))
+        if not match:
+            continue
+        new_key = f"aiocqhttp:{match.group('uid')}"
+        if new_key == old_key:
+            continue
+        fake = users.pop(old_key)
+        if not isinstance(fake, dict):
+            continue
+        target = user_record(data, new_key)
+        target["points"] = min(
+            DEFAULT_MAX_POINTS,
+            int(target["points"]) + max(0, coerce_int(fake.get("points"))),
+        )
+        target["reserved"] = min(
+            target["points"],
+            int(target["reserved"]) + max(0, coerce_int(fake.get("reserved"))),
+        )
+        target["streak"] = max(
+            int(target["streak"]), max(0, coerce_int(fake.get("streak")))
+        )
+        target["total_checkin"] += max(0, coerce_int(fake.get("total_checkin")))
+        last_checkin = fake.get("last_checkin")
+        if isinstance(last_checkin, str) and last_checkin:
+            target["last_checkin"] = max(target["last_checkin"], last_checkin)
+        renames[str(old_key)] = new_key
+
+    if not renames:
+        return 0
+
+    reservations = data.get("reservations")
+    if isinstance(reservations, dict):
+        for record in reservations.values():
+            if not isinstance(record, dict):
+                continue
+            user_key = record.get("user_key")
+            if user_key in renames:
+                record["user_key"] = renames[user_key]
+
+    logger.warning(
+        "积分：已合并 %s 个由「@昵称(QQ)」误生成的用户记录。", len(renames)
+    )
+    return len(renames)
+
+
 class PointsStore:
     """``points.json`` 与 ``links.json`` 的读写入口。"""
 
@@ -212,6 +275,8 @@ class PointsStore:
         data["users"] = normalized_users
         for key in list(normalized_users):
             user_record(data, key)
+
+        _repair_mention_user_keys(data)
 
         data["reservations"] = _normalize_reservations(data.get("reservations"))
         _trim_reservations(data)

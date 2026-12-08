@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import shutil
 import sys
@@ -251,6 +252,87 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
             self.plugin.cmd_points_add, self.admin_event("积分增加 10 aiocqhttp:")
         )
         self.assertIn("QQ 号格式不正确", texts[0])
+
+    async def test_admin_points_mention_with_id(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add,
+            self.admin_event("积分增加 30 @小明(10002)"),
+        )
+        self.assertIn("QQ 10002", texts[0])
+        self.assertIn("0 → 30", texts[0])
+        data = self.read_data()
+        self.assertEqual(data["users"]["aiocqhttp:10002"]["points"], 30)
+        self.assertFalse(any("(" in key for key in data["users"]))
+
+    async def test_admin_points_mention_component(self):
+        event = self.admin_event("积分增加 5 @小明")
+        event._messages = [support.FakeAt("10003", "小明")]
+        texts = await support.run_handler(self.plugin.cmd_points_add, event)
+        self.assertIn("QQ 10003", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10003"]["points"], 5)
+
+    async def test_admin_points_cq_at(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add,
+            self.admin_event("积分增加 7 [CQ:at,qq=10004]"),
+        )
+        self.assertIn("QQ 10004", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10004"]["points"], 7)
+
+    async def test_admin_points_unresolved_mention_rejected(self):
+        texts = await support.run_handler(
+            self.plugin.cmd_points_add,
+            self.admin_event("积分增加 10 @不存在的人"),
+        )
+        self.assertIn("QQ 号格式不正确", texts[0])
+        self.assertFalse(self.data_file.exists())
+
+    async def test_mention_keys_merged_on_startup(self):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "users": {
+                        "aiocqhttp:10001": {
+                            "points": 100,
+                            "reserved": 0,
+                            "last_checkin": "2026-12-07",
+                        },
+                        "aiocqhttp:小明(10001)": {
+                            "points": 30,
+                            "reserved": 10,
+                            "streak": 1,
+                            "total_checkin": 2,
+                        },
+                        "telegram:Bob(999)": {"points": 5},
+                    },
+                    "reservations": {
+                        "r1": {
+                            "user_key": "aiocqhttp:小明(10001)",
+                            "amount": 10,
+                            "status": "held",
+                            "reason": "echo_submit",
+                            "created_at": "2026-12-07T10:00:00+08:00",
+                            "expires_at": "2099-12-07T10:10:00+08:00",
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        await self.plugin.initialize()
+        data = self.read_data()
+        self.assertNotIn("aiocqhttp:小明(10001)", data["users"])
+        self.assertIn("telegram:Bob(999)", data["users"])
+        user = data["users"]["aiocqhttp:10001"]
+        self.assertEqual(user["points"], 130)
+        self.assertEqual(user["reserved"], 10)
+        self.assertEqual(user["total_checkin"], 2)
+        self.assertEqual(
+            data["reservations"]["r1"]["user_key"], "aiocqhttp:10001"
+        )
 
     # ------------------------------------------------------------------
     # 预留保护
