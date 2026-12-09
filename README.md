@@ -17,10 +17,16 @@
 - `/积分增加|减少|设置`：管理员调整指定用户积分，受冻结预留保护；
 - 对外 `points_api`：供其他插件查询、增减、预留、结算积分（API v2）；
 - 「积分中心」页面：
+  - 用户积分：按 QQ 号查询 / 浏览用户积分，直接对积分执行增加、减少、设置；
+  - 回声洞管理：链接回声洞插件后，浏览与审批待审核投稿、管理已通过/已拒绝记录、
+    直接添加无需审核的回声（需要回声洞 v2.2.0+）；
   - 检测作者命中 `managed_authors` 的其他插件；
   - 逐个插件开关「链接」；
   - 在线读取 / 保存这些插件的配置（secret 字段永不回显）；
   - 查看预留记录、清理过期预留、手动释放。
+
+> 面板概览有意不展示「全站总积分」——它对所有用户求和，没有运营决策价值；
+> 单个用户的积分在「用户积分」标签页查询。
 
 ## 安装
 
@@ -132,13 +138,35 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 
 | 方法 | 路由 | 作用 |
 | --- | --- | --- |
-| GET | `/astrbot_plugin_points/overview` | 概览统计 |
+| GET | `/astrbot_plugin_points/overview` | 概览统计（不含全站总积分） |
+| GET | `/astrbot_plugin_points/users` | 用户积分列表（`q`/`page`/`page_size`） |
+| POST | `/astrbot_plugin_points/users/adjust` | 调整用户积分（add/reduce/set） |
 | GET | `/astrbot_plugin_points/plugins` | 检测到的插件与链接状态 |
 | POST | `/astrbot_plugin_points/plugins/link` | 开关链接 |
 | GET/POST | `/astrbot_plugin_points/plugins/<name>/config` | 读取 / 保存插件配置 |
 | GET | `/astrbot_plugin_points/reservations` | 预留列表 |
 | POST | `/astrbot_plugin_points/reservations/cleanup` | 清理过期预留 |
 | POST | `/astrbot_plugin_points/reservations/<id>/release` | 手动释放预留 |
+| GET | `/astrbot_plugin_points/echo/status` | 回声洞管理可用状态与计数 |
+| GET | `/astrbot_plugin_points/echo/list` | 回声洞列表（`status`/`mode`/`q`/`page`） |
+| POST | `/astrbot_plugin_points/echo/create` | 直接添加无需审核的回声 |
+| POST | `/astrbot_plugin_points/echo/<echo_id>/review` | 审核回声（通过/拒绝/下架） |
+| POST | `/astrbot_plugin_points/echo/<echo_id>/update` | 编辑回声（正文/方式/昵称/理由） |
+| POST | `/astrbot_plugin_points/echo/<echo_id>/delete` | 移除回声 |
+
+`echo/*` 接口是运行时可选能力的代理：面板通过插件注册表探测回声洞的
+`echo_admin_api`（要求 `ADMIN_API_VERSION = 1`，即回声洞 v2.2.0+），
+未安装 / 未启用 / 未链接时返回对应的错误码与原因；积分插件不导入回声洞代码。
+
+用户积分调整（`users/adjust`）规则：
+
+- 不带平台前缀的 `user_id` 按 QQ 号处理，必须是纯数字（防止生成伪用户）；
+  `平台:用户ID` 形式走 PointsAPI 校验；
+- `add` 可为没有记录的新 QQ 自动建档；`reduce` / `set` 对没有记录的用户返回 400
+  （`set 0` 视为无操作，直接返回零值档案，不建档）；
+- 「减少」只扣可用积分（冻结部分不受影响）；「设置」不能低于冻结积分；
+  超过 `max_points` 的部分会被截断并在返回的 `message` 里说明；
+- 每次调整都会写审计日志（操作人、用户键、动作、前后值）。
 
 安全约束：
 

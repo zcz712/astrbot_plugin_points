@@ -536,3 +536,249 @@ tbody tr:last-child td {
   background: var(--danger);
   color: #fff;
 }
+
+/* ------------------------------------------------------------------
+   用户积分与回声洞管理新增组件
+   ------------------------------------------------------------------ */
+.hint-box {
+  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin-bottom: 16px;
+}
+
+.hint-box p {
+  margin: 0 0 8px;
+}
+
+.hint-box p:last-child {
+  margin-bottom: 0;
+}
+
+.hint-danger {
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.input-inline {
+  width: auto;
+  min-width: 160px;
+}
+
+.row-actions {
+  white-space: nowrap;
+}
+
+.row-actions .btn {
+  margin-right: 4px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.pager-label {
+  font-size: 13px;
+}
+
+.subtabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.subtab {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.subtab:hover {
+  color: var(--text);
+}
+
+.subtab.active {
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.count-badge {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 11px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+
+.echo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.echo-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+
+.echo-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.echo-id {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge-pending {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+.badge-approved {
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+}
+
+.badge-rejected {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+
+.echo-length {
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.echo-content {
+  margin: 10px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.7;
+}
+
+.echo-reject-reason {
+  margin: 0 0 8px;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.echo-meta {
+  font-size: 12px;
+  margin: 0 0 10px;
+}
+
+.echo-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+/* 弹窗（原生 <dialog>） */
+.modal {
+  border: none;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  padding: 0;
+  width: min(520px, 92vw);
+}
+
+.modal::backdrop {
+  background: rgba(15, 18, 26, 0.45);
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.modal-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.seg {
+  display: flex;
+  gap: 6px;
+}
+
+.seg-item {
+  flex: 1;
+  position: relative;
+  cursor: pointer;
+}
+
+.seg-item input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.seg-item span {
+  display: block;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.seg-item input:checked + span {
+  color: var(--primary);
+  border-color: var(--primary);
+  font-weight: 600;
+}
+
+.seg-item input:disabled + span {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}

@@ -483,6 +483,20 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/astrbot_plugin_points/overview", routes)
         self.assertIn("/astrbot_plugin_points/plugins", routes)
         self.assertIn("/astrbot_plugin_points/plugins/<name>/config", routes)
+        self.assertIn("/astrbot_plugin_points/users", routes)
+        self.assertIn("/astrbot_plugin_points/users/adjust", routes)
+        self.assertIn("/astrbot_plugin_points/echo/status", routes)
+        self.assertIn("/astrbot_plugin_points/echo/list", routes)
+        self.assertIn("/astrbot_plugin_points/echo/create", routes)
+        self.assertIn(
+            "/astrbot_plugin_points/echo/<echo_id>/review", routes
+        )
+        self.assertIn(
+            "/astrbot_plugin_points/echo/<echo_id>/update", routes
+        )
+        self.assertIn(
+            "/astrbot_plugin_points/echo/<echo_id>/delete", routes
+        )
 
 
 if __name__ == "__main__":

@@ -310,6 +310,37 @@ class PointsAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["reserved"], 30)
         self.assertEqual(stats["held_reservations"], 1)
 
+    async def test_list_users_sorted_filtered_paged(self):
+        await self.api.set_points("10002", 80)
+        await self.api.set_points("10001", 30)
+        result = await self.api.list_users()
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(
+            [item["key"] for item in result["items"]],
+            ["aiocqhttp:10001", "aiocqhttp:10002"],
+        )
+        self.assertEqual(result["page"], 1)
+        self.assertEqual(result["max_points"], 1_000_000)
+        first = result["items"][0]
+        self.assertEqual(first["points"], 30)
+        self.assertIn("available", first)
+        self.assertIn("checked_in_today", first)
+
+        filtered = await self.api.list_users(query="@10002")
+        self.assertEqual(filtered["total"], 1)
+        self.assertEqual(filtered["items"][0]["user_id"], "10002")
+
+        platform_rows = await self.api.list_users(platform="telegram")
+        self.assertEqual(platform_rows["total"], 0)
+
+        paged = await self.api.list_users(page=2, page_size=1)
+        self.assertEqual(paged["total_pages"], 2)
+        self.assertEqual(paged["items"][0]["user_id"], "10002")
+
+        clamped = await self.api.list_users(page=99, page_size=500)
+        self.assertEqual(clamped["page_size"], 100)
+        self.assertEqual(clamped["page"], 1)
+
     async def test_checkin(self):
         result = await self.api.checkin("10001")
         self.assertFalse(result.already_checked_in)

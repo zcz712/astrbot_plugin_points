@@ -11,21 +11,19 @@
       <header class="page-header">
         <div>
           <h1>积分中心</h1>
-          <p class="subtitle">签到、积分、插件链接与预留维护</p>
+          <p class="subtitle">用户积分、回声洞管理、插件链接与预留维护</p>
         </div>
         <button id="refresh-btn" class="btn btn-ghost" type="button">
           刷新
         </button>
       </header>
 
+      <p id="bridge-error" class="hint-box hint-danger" hidden></p>
+
       <section class="cards" id="overview">
         <article class="card">
           <span class="card-label">用户数</span>
           <strong class="card-value" id="stat-users">-</strong>
-        </article>
-        <article class="card">
-          <span class="card-label">总积分</span>
-          <strong class="card-value" id="stat-points">-</strong>
         </article>
         <article class="card">
           <span class="card-label">冻结积分</span>
@@ -42,13 +40,70 @@
       </section>
 
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="links" role="tab">插件链接</button>
+        <button class="tab active" data-tab="users" role="tab">用户积分</button>
+        <button class="tab" data-tab="echo" role="tab">回声洞管理</button>
+        <button class="tab" data-tab="links" role="tab">插件链接</button>
         <button class="tab" data-tab="config" role="tab">已链接配置</button>
         <button class="tab" data-tab="maintenance" role="tab">维护</button>
       </nav>
 
       <main>
-        <section class="panel active" id="panel-links">
+        <!-- 用户积分 -->
+        <section class="panel active" id="panel-users">
+          <div class="panel-head">
+            <h2>用户积分</h2>
+            <div class="toolbar">
+              <input
+                id="user-search"
+                class="input input-inline"
+                type="search"
+                placeholder="QQ 号 / 用户 ID…"
+                autocomplete="off"
+              />
+              <button class="btn btn-primary btn-small" type="button" id="user-search-btn">
+                查询
+              </button>
+              <button class="btn btn-ghost btn-small" type="button" id="user-reset-btn">
+                重置
+              </button>
+              <button class="btn btn-ghost btn-small" type="button" id="user-adjust-new">
+                按 QQ 号调整积分
+              </button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>QQ / 用户 ID</th>
+                  <th>平台</th>
+                  <th>积分</th>
+                  <th>可用</th>
+                  <th>冻结</th>
+                  <th>今日签到</th>
+                  <th>连续 / 累计</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="user-table-body">
+                <tr>
+                  <td colspan="8" class="empty">加载中…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pager" id="users-pager"></div>
+        </section>
+
+        <!-- 回声洞管理 -->
+        <section class="panel" id="panel-echo">
+          <div id="echo-root">
+            <p class="empty">加载中…</p>
+          </div>
+        </section>
+
+        <!-- 插件链接 -->
+        <section class="panel" id="panel-links">
           <div class="panel-head">
             <h2>插件链接</h2>
             <p class="muted" id="managed-authors"></p>
@@ -58,6 +113,7 @@
           </div>
         </section>
 
+        <!-- 已链接配置 -->
         <section class="panel" id="panel-config">
           <div class="config-layout">
             <aside class="config-sidebar">
@@ -91,6 +147,7 @@
           </div>
         </section>
 
+        <!-- 维护 -->
         <section class="panel" id="panel-maintenance">
           <div class="panel-head">
             <h2>预留维护</h2>
@@ -121,6 +178,172 @@
         </section>
       </main>
     </div>
+
+    <!-- 调整积分弹窗 -->
+    <dialog id="dialog-user" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-user-title">调整积分</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-user">
+          关闭
+        </button>
+      </div>
+      <form id="dialog-user-form" class="modal-body">
+        <p class="muted" id="dialog-user-target">-</p>
+        <div class="seg" id="dialog-user-actions" role="radiogroup">
+          <label class="seg-item">
+            <input type="radio" name="user-action" value="add" checked />
+            <span>增加</span>
+          </label>
+          <label class="seg-item">
+            <input type="radio" name="user-action" value="reduce" />
+            <span>减少</span>
+          </label>
+          <label class="seg-item">
+            <input type="radio" name="user-action" value="set" />
+            <span>设置</span>
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">数量</span>
+          <input id="dialog-user-amount" class="input" type="number" min="0" step="1" value="0" />
+        </label>
+        <p class="muted" id="dialog-user-info"></p>
+        <p class="field-hint" id="dialog-user-hint"></p>
+        <p class="field-hint">
+          「减少」只扣可用积分；「设置」不能低于冻结值。对没有记录的 QQ 用「增加」会自动建档。
+        </p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="dialog-user">
+            取消
+          </button>
+          <button class="btn btn-primary" type="submit">确认调整</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 添加回声弹窗 -->
+    <dialog id="dialog-echo-add" class="modal">
+      <div class="modal-head">
+        <h3>添加回声（无需审核）</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-echo-add">
+          关闭
+        </button>
+      </div>
+      <form id="dialog-echo-add-form" class="modal-body">
+        <label class="field">
+          <span class="field-label">正文</span>
+          <textarea id="echo-add-content" class="input textarea" rows="5"
+            placeholder="每行一条；勾选「批量模式」后按行拆分"></textarea>
+        </label>
+        <p class="muted" id="echo-add-count">0 字</p>
+        <div class="check-row">
+          <label class="switch switch-inline">
+            <input type="checkbox" id="echo-add-batch" />
+            <span></span>
+          </label>
+          <span>批量模式：每行一条回声</span>
+        </div>
+        <label class="field">
+          <span class="field-label">展示方式</span>
+          <select id="echo-add-mode" class="input">
+            <option value="anonymous">匿名</option>
+            <option value="public">公开（展示昵称）</option>
+          </select>
+        </label>
+        <label class="field" id="echo-add-nickname-field" hidden>
+          <span class="field-label">昵称（批量时对所有回声生效）</span>
+          <input id="echo-add-nickname" class="input" type="text" />
+        </label>
+        <div class="check-row">
+          <label class="switch switch-inline">
+            <input type="checkbox" id="echo-add-continue" />
+            <span></span>
+          </label>
+          <span>保存后继续添加下一条</span>
+        </div>
+        <p class="field-hint" id="echo-add-limits"></p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="dialog-echo-add">
+            取消
+          </button>
+          <button class="btn btn-primary" type="submit">添加</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 编辑回声弹窗 -->
+    <dialog id="dialog-echo-edit" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-echo-edit-title">编辑回声</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-echo-edit">
+          关闭
+        </button>
+      </div>
+      <form id="dialog-echo-edit-form" class="modal-body">
+        <input type="hidden" id="echo-edit-id" />
+        <label class="field">
+          <span class="field-label">正文</span>
+          <textarea id="echo-edit-content" class="input textarea" rows="5"></textarea>
+        </label>
+        <p class="muted" id="echo-edit-count">0 字</p>
+        <label class="field">
+          <span class="field-label">展示方式</span>
+          <select id="echo-edit-mode" class="input">
+            <option value="anonymous">匿名</option>
+            <option value="public">公开（展示昵称）</option>
+          </select>
+        </label>
+        <label class="field" id="echo-edit-nickname-field">
+          <span class="field-label">昵称</span>
+          <input id="echo-edit-nickname" class="input" type="text" />
+        </label>
+        <label class="field" id="echo-edit-reject-field" hidden>
+          <span class="field-label">拒绝理由</span>
+          <input id="echo-edit-reject" class="input" type="text" />
+        </label>
+        <p class="field-hint" id="echo-edit-limits"></p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="dialog-echo-edit">
+            取消
+          </button>
+          <button class="btn btn-primary" type="submit">保存修改</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 拒绝 / 下架弹窗 -->
+    <dialog id="dialog-echo-reject" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-echo-reject-title">拒绝回声</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-echo-reject">
+          关闭
+        </button>
+      </div>
+      <form id="dialog-echo-reject-form" class="modal-body">
+        <input type="hidden" id="echo-reject-id" />
+        <input type="hidden" id="echo-reject-approve" value="false" />
+        <p class="muted" id="echo-reject-preview"></p>
+        <label class="field">
+          <span class="field-label">理由（可选）</span>
+          <input id="echo-reject-reason" class="input" type="text" />
+        </label>
+        <div class="check-row">
+          <label class="switch switch-inline">
+            <input type="checkbox" id="echo-reject-notify" checked />
+            <span></span>
+          </label>
+          <span>通知投稿人</span>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="dialog-echo-reject">
+            取消
+          </button>
+          <button class="btn btn-danger" type="submit" id="echo-reject-submit">
+            确认拒绝
+          </button>
+        </div>
+      </form>
+    </dialog>
 
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <script type="module" src="app.js"></script>

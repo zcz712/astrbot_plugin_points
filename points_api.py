@@ -327,12 +327,14 @@ class PointsAPI:
     ) -> dict[str, Any]:
         """返回某个用户的积分档案。"""
         key = self.resolve_key(user_id, platform)
-        platform_name, _, inner_id = key.partition(":")
         data = await self._store.read()
         users = data.get("users") or {}
         raw_user = users.get(key)
-        user = raw_user if isinstance(raw_user, dict) else {}
+        return self._profile(key, raw_user if isinstance(raw_user, dict) else {})
 
+    def _profile(self, key: str, user: dict[str, Any]) -> dict[str, Any]:
+        """把用户记录规范化为档案字典。"""
+        platform_name, _, inner_id = key.partition(":")
         points = max(0, coerce_int(user.get("points")))
         reserved = min(max(0, coerce_int(user.get("reserved"))), points)
         last_checkin = (
@@ -351,6 +353,50 @@ class PointsAPI:
             "streak": max(0, coerce_int(user.get("streak"))),
             "total_checkin": max(0, coerce_int(user.get("total_checkin"))),
             "checked_in_today": last_checkin == self._today_string(),
+        }
+
+    async def list_users(
+        self,
+        *,
+        query: str = "",
+        platform: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> dict[str, Any]:
+        """列出用户积分档案（面板查询用），按用户键升序分页。
+
+        ``query`` 对完整用户键做不区分大小写的包含匹配；自动容忍
+        ``@`` 前缀与全角冒号。
+        """
+        keyword = str(query or "").strip().lstrip("@＠").strip()
+        keyword = keyword.replace("：", ":").lower()
+        page_number = _as_int(page, 1, minimum=1, maximum=10**9)
+        size = _as_int(page_size, 20, minimum=1, maximum=100)
+
+        data = await self._store.read()
+        rows: list[dict[str, Any]] = []
+        for key, user in (data.get("users") or {}).items():
+            if not isinstance(user, dict):
+                continue
+            if platform is not None and str(key).partition(":")[0] != platform:
+                continue
+            if keyword and keyword not in str(key).lower():
+                continue
+            rows.append(self._profile(str(key), user))
+        rows.sort(key=lambda row: row["key"])
+
+        total = len(rows)
+        total_pages = max(1, (total + size - 1) // size)
+        page_number = min(page_number, total_pages)
+        start = (page_number - 1) * size
+        return {
+            "items": rows[start : start + size],
+            "total": total,
+            "page": page_number,
+            "page_size": size,
+            "total_pages": total_pages,
+            "query": str(query or ""),
+            "max_points": self._max_points,
         }
 
     async def get_leaderboard(
@@ -723,3 +769,12 @@ class PointsAPI:
             "held_reservations": held,
             "linked_plugins": linked,
         }
+
+
+def _as_int(value: Any, default: int, *, minimum: int, maximum: int) -> int:
+    """尽力把值转成夹在 [minimum, maximum] 内的整数，失败返回 ``default``。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(number, maximum))

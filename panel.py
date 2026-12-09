@@ -23,7 +23,17 @@ from typing import Any
 from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
 
+try:  # pragma: no cover - 顶层加载时（单元测试）走 except 分支
+    from .reservations import PointsAPIError
+except ImportError:
+    from reservations import PointsAPIError  # type: ignore[no-redef]
+
 PLUGIN_NAME = "astrbot_plugin_points"
+ECHO_PLUGIN_NAME = "astrbot_plugin_echo_chamber"
+"""回声洞插件名；面板通过运行时能力探测管理它，不导入其代码。"""
+
+ECHO_ADMIN_SUPPORTED_VERSIONS = (1,)
+"""面板支持的回声洞管理接口版本（echo_admin.ADMIN_API_VERSION）。"""
 
 
 def _default_request() -> Any:
@@ -99,6 +109,38 @@ class PanelAPI:
         authors = [str(item).strip() for item in raw if str(item).strip()]
         return authors or ["zcz712"]
 
+    def _query_str(self, name: str, default: str = "") -> str:
+        """读取当前请求的查询参数（``request.query``），缺省返回 ``default``。"""
+        req = self._request()
+        if req is None:
+            return default
+        query = getattr(req, "query", None)
+        getter = getattr(query, "get", None)
+        if getter is None:
+            return default
+        try:
+            value = getter(name, default)
+        except Exception:
+            return default
+        return default if value is None else str(value)
+
+    def _query_int(
+        self,
+        name: str,
+        default: int,
+        *,
+        minimum: int = 1,
+        maximum: int = 100,
+    ) -> int:
+        raw = self._query_str(name, "")
+        if not raw:
+            return default
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return default
+        return max(minimum, min(value, maximum))
+
     def _iter_stars(self) -> list[Any]:
         context = getattr(self._plugin, "context", None)
         getter = getattr(context, "get_all_stars", None)
@@ -158,6 +200,8 @@ class PanelAPI:
         if authed is not None:
             return authed
         stats = await self._plugin.points_api.get_stats()
+        # 全站「总积分」对运营没有决策价值，不再下发给面板（API 侧保留该字段）。
+        stats.pop("total_points", None)
         plugins = [
             info
             for meta in self._iter_stars()
@@ -190,6 +234,7 @@ class PanelAPI:
                 continue
             info["linked"] = bool(link_map.get(info["name"], False))
             info["linkable"] = bool(info["activated"])
+            info["has_echo_admin"] = self._echo_admin_version(meta) is not None
             items.append(info)
         items.sort(key=lambda item: item["name"])
         return json_response(items)
@@ -499,3 +544,347 @@ class PanelAPI:
         except PointsAPIError as exc:
             return error_response(str(exc), status_code=400)
         return json_response({"ok": True, "id": reservation_id})
+
+    # ------------------------------------------------------------------
+    # 用户积分：查询与调整
+    # ------------------------------------------------------------------
+    async def handle_users(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        query = self._query_str("q")
+        platform = self._query_str("platform") or None
+        page = self._query_int("page", 1)
+        page_size = self._query_int("page_size", 20)
+        return json_response(
+            await self._plugin.points_api.list_users(
+                query=query, platform=platform, page=page, page_size=page_size
+            )
+        )
+
+    _ADJUST_ACTIONS = ("add", "reduce", "set")
+
+    async def handle_user_adjust(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        body = await self._body()
+        action = str(body.get("action") or "").strip().lower()
+        user_id = str(body.get("user_id") or "").strip()
+        amount_raw = body.get("amount")
+        if action not in self._ADJUST_ACTIONS:
+            return error_response("action 必须是 add、reduce 或 set", status_code=400)
+        if not user_id:
+            return error_response("user_id 不能为空", status_code=400)
+        if isinstance(amount_raw, bool):
+            return error_response("amount 必须是整数", status_code=400)
+        try:
+            amount = int(amount_raw)
+        except (TypeError, ValueError):
+            return error_response("amount 必须是整数", status_code=400)
+        if amount < 0:
+            return error_response("amount 不能为负数", status_code=400)
+
+        api = self._plugin.points_api
+        # 不带平台前缀时按 QQ 处理；aiocqhttp 的 ID 必须纯数字，避免造出伪用户
+        if ":" not in user_id and not user_id.isdigit():
+            return error_response(
+                "QQ 号必须是纯数字，或使用「平台:用户ID」格式", status_code=400
+            )
+        try:
+            key = api.resolve_key(user_id)
+        except PointsAPIError as exc:
+            return error_response(str(exc), status_code=400)
+        if amount > api.max_points:
+            return error_response(
+                f"amount 不能超过 {api.max_points}", status_code=400
+            )
+
+        store_users = (await self._plugin.store.read()).get("users") or {}
+        exists = key in store_users
+        profile = await api.get_profile(key)
+        if not exists and action != "add":
+            if action == "set" and amount == 0:
+                return json_response(
+                    {
+                        "ok": True,
+                        "message": "该用户没有积分记录，已视为 0。",
+                        "change": {
+                            "key": key,
+                            "action": "set",
+                            "requested": 0,
+                            "before": 0,
+                            "after": 0,
+                            "delta": 0,
+                        },
+                        "profile": profile,
+                    }
+                )
+            return error_response(
+                "该用户没有积分记录，无法执行该操作；可先用「增加」为其建档",
+                status_code=400,
+            )
+
+        async with self._write_lock:
+            self._plugin._sync_api_config()
+            try:
+                if action == "add":
+                    change = await api.add_points(key, amount)
+                elif action == "reduce":
+                    change = await api.reduce_points(key, amount)
+                else:
+                    change = await api.set_points(key, amount)
+            except PointsAPIError as exc:
+                return error_response(str(exc), status_code=400)
+
+        logger.info(
+            "积分面板：%s 对 %s 执行 %s %s（%s → %s）。",
+            self._username(),
+            key,
+            action,
+            amount,
+            change.before,
+            change.after,
+        )
+        note = ""
+        if action == "add" and change.delta < amount:
+            note = f"已达积分上限 {api.max_points}，实际只增加 {change.delta}。"
+        elif action == "reduce" and change.after > change.before - amount:
+            note = "只扣除了可用积分（冻结部分不受影响）。"
+        return json_response(
+            {
+                "ok": True,
+                "message": note,
+                "change": {
+                    "key": change.key,
+                    "action": change.action,
+                    "requested": change.requested,
+                    "before": change.before,
+                    "after": change.after,
+                    "delta": change.delta,
+                },
+                "profile": await api.get_profile(key),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # 回声洞管理（运行时可选能力，经版本握手后代理）
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _echo_admin_version(meta: Any) -> int | None:
+        """读取插件暴露的回声洞管理接口版本；不受支持时返回 ``None``。"""
+        star_cls = _attr(meta, "star_cls", None)
+        admin = getattr(star_cls, "echo_admin_api", None) if star_cls else None
+        if admin is None:
+            return None
+        version = getattr(admin, "ADMIN_API_VERSION", None)
+        return version if version in ECHO_ADMIN_SUPPORTED_VERSIONS else None
+
+    _ECHO_ADMIN_STATUS = {
+        "not_installed": 404,
+        "not_managed": 403,
+        "inactive": 409,
+        "unsupported": 409,
+        "not_linked": 409,
+    }
+
+    async def _resolve_echo_admin(self) -> tuple[Any | None, str, str]:
+        """定位回声洞管理接口。返回 ``(admin, reason, message)``。"""
+        meta = self._find_star(ECHO_PLUGIN_NAME)
+        if meta is None:
+            return (
+                None,
+                "not_installed",
+                "未安装回声洞插件（astrbot_plugin_echo_chamber）。",
+            )
+        author = str(_attr(meta, "author", "") or "")
+        if author not in self._managed_authors():
+            return None, "not_managed", "回声洞插件作者不在可管理作者列表内。"
+        if _attr(meta, "activated", True) is False:
+            return None, "inactive", "回声洞插件未启用。"
+        if self._echo_admin_version(meta) is None:
+            return (
+                None,
+                "unsupported",
+                "回声洞插件缺少受支持的管理接口（需要 v2.2.0 及以上），请升级后重试。",
+            )
+        links = await self._plugin.store.read_links()
+        if not (links.get("links") or {}).get(ECHO_PLUGIN_NAME, False):
+            return (
+                None,
+                "not_linked",
+                "回声洞尚未链接到积分中心；链接后即可在这里浏览与审核回声。",
+            )
+        star_cls = _attr(meta, "star_cls", None)
+        return getattr(star_cls, "echo_admin_api", None), "ok", ""
+
+    def _echo_admin_guard(self, reason: str, message: str) -> Any | None:
+        if reason == "ok":
+            return None
+        return error_response(
+            message, status_code=self._ECHO_ADMIN_STATUS.get(reason, 400)
+        )
+
+    @staticmethod
+    def _echo_error(exc: Exception) -> Any:
+        status_code = getattr(exc, "status_code", None)
+        if isinstance(status_code, int):
+            return error_response(str(exc), status_code=status_code)
+        logger.exception("积分：回声洞管理接口执行失败。")
+        return error_response("回声洞管理操作失败，请查看日志", status_code=500)
+
+    async def handle_echo_status(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_echo_admin()
+        links = await self._plugin.store.read_links()
+        payload: dict[str, Any] = {
+            "available": reason == "ok",
+            "reason": reason,
+            "message": message,
+            "linked": bool(
+                (links.get("links") or {}).get(ECHO_PLUGIN_NAME, False)
+            ),
+        }
+        if reason == "ok":
+            status = await admin.get_status()
+            payload["counts"] = status.get("counts") or {}
+            payload["limits"] = status.get("limits") or {}
+            payload["version"] = status.get("version")
+        return json_response(payload)
+
+    async def handle_echo_list(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_echo_admin()
+        failure = self._echo_admin_guard(reason, message)
+        if failure is not None:
+            return failure
+        try:
+            result = await admin.list_echoes(
+                status=self._query_str("status"),
+                mode=self._query_str("mode"),
+                query=self._query_str("q"),
+                page=self._query_int("page", 1),
+                page_size=self._query_int("page_size", 20, maximum=50),
+            )
+        except ValueError as exc:
+            return self._echo_error(exc)
+        return json_response(result)
+
+    async def handle_echo_create(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_echo_admin()
+        failure = self._echo_admin_guard(reason, message)
+        if failure is not None:
+            return failure
+        body = await self._body()
+        content = body.get("content")
+        if not isinstance(content, str) or not content.strip():
+            return error_response("content 不能为空", status_code=400)
+        mode = str(body.get("mode") or "anonymous").strip().lower()
+        try:
+            async with self._write_lock:
+                created = await admin.create_direct_echo(
+                    content=content,
+                    mode=mode,
+                    nickname=str(body.get("nickname") or ""),
+                    author_name=str(body.get("author_name") or ""),
+                    batch=bool(body.get("batch", False)),
+                    creator=f"WebUI:{self._username()}",
+                )
+        except ValueError as exc:
+            return self._echo_error(exc)
+        except Exception:
+            logger.exception("积分：面板直接添加回声失败。")
+            return error_response("添加回声失败，请查看日志", status_code=500)
+        return json_response({"ok": True, "created": created})
+
+    async def handle_echo_review(self, echo_id: str) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_echo_admin()
+        failure = self._echo_admin_guard(reason, message)
+        if failure is not None:
+            return failure
+        body = await self._body()
+        approve = body.get("approve")
+        if not isinstance(approve, bool):
+            return error_response("approve 必须是布尔值", status_code=400)
+        notify = body.get("notify")
+        if notify is not None and not isinstance(notify, bool):
+            return error_response("notify 必须是布尔值", status_code=400)
+        kwargs: dict[str, Any] = {}
+        if notify is not None:
+            kwargs["notify"] = notify
+        try:
+            async with self._write_lock:
+                result = await admin.review_echo(
+                    echo_id,
+                    approve=approve,
+                    reason=str(body.get("reason") or ""),
+                    reviewer=f"WebUI:{self._username()}",
+                    **kwargs,
+                )
+        except ValueError as exc:
+            return self._echo_error(exc)
+        except Exception:
+            logger.exception("积分：面板审核回声失败。")
+            return error_response("审核操作失败，请查看日志", status_code=500)
+        return json_response({"ok": True, "echo": result})
+
+    async def handle_echo_update(self, echo_id: str) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_echo_admin()
+        failure = self._echo_admin_guard(reason, message)
+        if failure is not None:
+            return failure
+        body = await self._body()
+        updates: dict[str, Any] = {}
+        for field in ("content", "mode", "nickname", "reject_reason"):
+            value = body.get(field)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                return error_response(f"{field} 必须是字符串", status_code=400)
+            updates[field] = value
+        if not updates:
+            return error_response("没有需要更新的字段", status_code=400)
+        try:
+            async with self._write_lock:
+                result = await admin.update_echo(
+                    echo_id, editor=f"WebUI:{self._username()}", **updates
+                )
+        except ValueError as exc:
+            return self._echo_error(exc)
+        except Exception:
+            logger.exception("积分：面板编辑回声失败。")
+            return error_response("编辑操作失败，请查看日志", status_code=500)
+        return json_response({"ok": True, "echo": result})
+
+    async def handle_echo_delete(self, echo_id: str) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_echo_admin()
+        failure = self._echo_admin_guard(reason, message)
+        if failure is not None:
+            return failure
+        try:
+            async with self._write_lock:
+                result = await admin.delete_echo(
+                    echo_id, operator=f"WebUI:{self._username()}"
+                )
+        except ValueError as exc:
+            return self._echo_error(exc)
+        except Exception:
+            logger.exception("积分：面板删除回声失败。")
+            return error_response("删除操作失败，请查看日志", status_code=500)
+        return json_response({"ok": True, "echo": result})

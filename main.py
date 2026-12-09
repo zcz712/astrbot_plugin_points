@@ -547,6 +547,54 @@ class PointsPlugin(Star):
                 ["POST"],
                 "手动释放预留",
             ),
+            (
+                f"/{PLUGIN_NAME}/users",
+                self.panel.handle_users,
+                ["GET"],
+                "用户积分列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/users/adjust",
+                self.panel.handle_user_adjust,
+                ["POST"],
+                "调整用户积分",
+            ),
+            (
+                f"/{PLUGIN_NAME}/echo/status",
+                self.panel.handle_echo_status,
+                ["GET"],
+                "回声洞管理状态",
+            ),
+            (
+                f"/{PLUGIN_NAME}/echo/list",
+                self.panel.handle_echo_list,
+                ["GET"],
+                "回声洞列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/echo/create",
+                self.panel.handle_echo_create,
+                ["POST"],
+                "直接添加回声",
+            ),
+            (
+                f"/{PLUGIN_NAME}/echo/<echo_id>/review",
+                self.panel.handle_echo_review,
+                ["POST"],
+                "审核回声",
+            ),
+            (
+                f"/{PLUGIN_NAME}/echo/<echo_id>/update",
+                self.panel.handle_echo_update,
+                ["POST"],
+                "编辑回声",
+            ),
+            (
+                f"/{PLUGIN_NAME}/echo/<echo_id>/delete",
+                self.panel.handle_echo_delete,
+                ["POST"],
+                "删除回声",
+            ),
         )
         for route, handler, methods, desc in routes:
             try:

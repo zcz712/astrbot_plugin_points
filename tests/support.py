@@ -7,9 +7,12 @@ import json
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 PLUGIN_DIR = Path(__file__).resolve().parents[1]
 TMP_ROOT = Path(__file__).resolve().parent / ".tmp"
+
+ECHO_PLUGIN_NAME = "astrbot_plugin_echo_chamber"
 
 
 def load_main():
@@ -153,3 +156,169 @@ async def run_handler(handler, event) -> list[str]:
     async for item in handler(event):
         results.append(item.text)
     return results
+
+
+# ----------------------------------------------------------------------
+# 回声洞管理接口替身（echo_admin_api 的最小实现，记录调用参数）
+# ----------------------------------------------------------------------
+class FakeEchoAdminError(ValueError):
+    """模拟 echo_admin.EchoAdminError 的 status_code 约定。"""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class FakeEchoAdmin:
+    """回声洞后台管理接口的最小替身。"""
+
+    ADMIN_API_VERSION = 1
+
+    def __init__(self) -> None:
+        self.echoes: dict[str, dict] = {}
+        self.next_id = 1
+        self.calls: list[tuple] = []
+
+    def seed(
+        self,
+        echo_id: int | None = None,
+        *,
+        status: str = "pending",
+        mode: str = "anonymous",
+        content: str = "内容",
+        nickname: str = "",
+        reject_reason: str = "",
+    ) -> dict:
+        eid = echo_id if echo_id is not None else self.next_id
+        self.next_id = max(self.next_id, eid + 1)
+        echo = {
+            "id": eid,
+            "content": content,
+            "mode": mode,
+            "nickname": nickname,
+            "status": status,
+            "reject_reason": reject_reason,
+        }
+        self.echoes[str(eid)] = echo
+        return echo
+
+    async def get_status(self) -> dict:
+        counts = {
+            "all": len(self.echoes),
+            "pending": 0,
+            "approved": 0,
+            "rejected": 0,
+        }
+        for echo in self.echoes.values():
+            if echo["status"] in counts:
+                counts[echo["status"]] += 1
+        return {
+            "version": self.ADMIN_API_VERSION,
+            "counts": counts,
+            "limits": {"max_length": 30, "min_length": 3},
+        }
+
+    async def list_echoes(
+        self, *, status="", mode="", query="", page=1, page_size=20
+    ) -> dict:
+        self.calls.append(("list", status, mode, query, page, page_size))
+        items = [
+            dict(echo)
+            for echo in self.echoes.values()
+            if (not status or echo["status"] == status)
+            and (not mode or echo["mode"] == mode)
+            and (not query or query in echo["content"])
+        ]
+        return {
+            "items": items,
+            "total": len(items),
+            "page": page,
+            "page_size": page_size,
+            "total_pages": 1,
+        }
+
+    async def review_echo(
+        self, echo_id, *, approve, reason="", reviewer="", notify=None
+    ) -> dict:
+        self.calls.append(("review", echo_id, approve, reason, reviewer, notify))
+        echo = self.echoes.get(str(echo_id))
+        if echo is None:
+            raise FakeEchoAdminError(
+                f"没有找到编号为 #{echo_id} 的回声", status_code=404
+            )
+        if approve and echo["status"] == "approved":
+            raise FakeEchoAdminError(
+                f"#{echo_id} 已经是「已通过」状态", status_code=409
+            )
+        echo["status"] = "approved" if approve else "rejected"
+        echo["reject_reason"] = "" if approve else reason
+        return dict(echo)
+
+    async def update_echo(self, echo_id, **updates) -> dict:
+        self.calls.append(("update", echo_id, dict(updates)))
+        echo = self.echoes.get(str(echo_id))
+        if echo is None:
+            raise FakeEchoAdminError(
+                f"没有找到编号为 #{echo_id} 的回声", status_code=404
+            )
+        echo.update(updates)
+        return dict(echo)
+
+    async def delete_echo(self, echo_id, *, operator="") -> dict:
+        self.calls.append(("delete", echo_id, operator))
+        echo = self.echoes.pop(str(echo_id), None)
+        if echo is None:
+            raise FakeEchoAdminError(
+                f"没有找到编号为 #{echo_id} 的回声", status_code=404
+            )
+        return dict(echo)
+
+    async def create_direct_echo(
+        self,
+        *,
+        content,
+        mode="anonymous",
+        nickname="",
+        author_name="",
+        batch=False,
+        creator="",
+    ) -> list[dict]:
+        self.calls.append(
+            ("create", content, mode, nickname, author_name, batch, creator)
+        )
+        lines = content.splitlines() if batch else [content]
+        created = []
+        for line in lines:
+            cleaned = line.strip()
+            if not cleaned:
+                continue
+            created.append(
+                self.seed(status="approved", mode=mode, content=cleaned)
+            )
+        return created
+
+
+def make_echo_star(
+    admin: FakeEchoAdmin | None = None,
+    *,
+    activated: bool = True,
+    author: str = "zcz712",
+    with_admin: bool = True,
+) -> SimpleNamespace:
+    """构造面板探测用的回声洞插件元数据。"""
+
+    class EchoStar:
+        pass
+
+    star_cls = EchoStar()
+    if with_admin:
+        star_cls.echo_admin_api = admin if admin is not None else FakeEchoAdmin()
+    return SimpleNamespace(
+        name=ECHO_PLUGIN_NAME,
+        author=author,
+        display_name="回声洞",
+        version="2.2.0",
+        activated=activated,
+        config=None,
+        star_cls=star_cls,
+    )
