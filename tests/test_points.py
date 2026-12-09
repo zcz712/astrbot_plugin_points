@@ -334,6 +334,62 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
             data["reservations"]["r1"]["user_key"], "aiocqhttp:10001"
         )
 
+    async def test_mention_keys_merged_for_any_platform(self):
+        """伪用户合并不能只认 aiocqhttp 前缀（真实环境出现过 default:）。"""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_file.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "users": {
+                        "default:1493123937": {
+                            "points": 1000,
+                            "reserved": 0,
+                            "last_checkin": "2026-12-09",
+                        },
+                        "default:涨伥子(1493123937)": {
+                            "points": 60,
+                            "reserved": 0,
+                            "streak": 0,
+                            "total_checkin": 0,
+                        },
+                        "default:群饮水机，时不时提醒群友喝水(1625785694)": {
+                            "points": 30,
+                            "reserved": 0,
+                        },
+                        "default:1625785694": {
+                            "points": 10,
+                            "reserved": 0,
+                        },
+                    },
+                    "reservations": {
+                        "r1": {
+                            "user_key": "default:涨伥子(1493123937)",
+                            "amount": 10,
+                            "status": "held",
+                            "reason": "echo_submit",
+                            "created_at": "2026-12-09T10:00:00+08:00",
+                            "expires_at": "2099-12-09T10:10:00+08:00",
+                        }
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        await self.plugin.initialize()
+        data = self.read_data()
+        self.assertEqual(
+            sorted(data["users"]),
+            ["default:1493123937", "default:1625785694"],
+        )
+        merged = data["users"]["default:1493123937"]
+        self.assertEqual(merged["points"], 1060)
+        self.assertEqual(
+            data["users"]["default:1625785694"]["points"], 40
+        )
+        self.assertEqual(data["reservations"]["r1"]["user_key"], "default:1493123937")
+
     # ------------------------------------------------------------------
     # 预留保护
     # ------------------------------------------------------------------

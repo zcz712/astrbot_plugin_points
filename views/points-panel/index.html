@@ -345,6 +345,24 @@
       </form>
     </dialog>
 
+    <!-- 页面内确认弹窗（sandbox iframe 会拦截 window.confirm，必须用页面内弹窗） -->
+    <dialog id="dialog-confirm" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-confirm-title">确认操作</h3>
+      </div>
+      <div class="modal-body">
+        <p id="dialog-confirm-message" class="confirm-message"></p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" id="dialog-confirm-cancel">
+            取消
+          </button>
+          <button class="btn btn-danger" type="button" id="dialog-confirm-ok">
+            确认
+          </button>
+        </div>
+      </div>
+    </dialog>
+
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <script type="module" src="app.js"></script>
   </body>

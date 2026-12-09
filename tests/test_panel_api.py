@@ -655,6 +655,20 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("echo/status", script)
         self.assertIn("echo/create", script)
 
+    async def test_panel_page_never_uses_blocked_browser_dialogs(self):
+        """插件页 iframe 的 sandbox 会拦截 window.confirm/alert，必须用页面内弹窗。"""
+        script = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
+        ).read_text(encoding="utf-8")
+        html = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("window.confirm(", script)
+        self.assertNotIn("window.alert(", script)
+        self.assertNotIn("window.prompt(", script)
+        self.assertIn('id="dialog-confirm"', html)
+        self.assertIn("confirmDialog", script)
+
 
 class FakeClock:
     def __init__(self, moment: datetime) -> None:

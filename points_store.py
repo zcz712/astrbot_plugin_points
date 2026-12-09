@@ -66,9 +66,11 @@ MAX_TERMINAL_RESERVATIONS = 500
 RESERVATION_STATUSES = ("held", "committed", "released", "expired")
 
 # v1.0.2 及之前，管理员用 @昵称 指定目标时可能把「昵称(QQ)」整体当成用户 ID，
-# 生成 aiocqhttp:昵称(123456) 这类伪用户。加载时把它们合并回 aiocqhttp:123456。
+# 生成 `<平台>:昵称(123456)` 这类伪用户（平台前缀随适配器而定，如 aiocqhttp /
+# default）。加载时把它们合并回 `<平台>:123456`；真实 QQ 号一定是纯数字，
+# 不会与昵称括号形式冲突。
 _MENTION_USER_KEY_RE = re.compile(
-    r"^aiocqhttp:(?P<name>.*?)[\(（](?P<uid>\d{5,12})[\)）]$"
+    r"^(?P<platform>[^:]+):(?P<name>.*?)[\(（](?P<uid>\d{5,12})[\)）]$"
 )
 
 
@@ -172,7 +174,8 @@ def _normalize_reservations(raw: Any) -> dict[str, Any]:
 def _repair_mention_user_keys(data: dict[str, Any]) -> int:
     """把旧版 @昵称(QQ) 误生成的伪用户合并回真实 QQ 号。
 
-    仅处理 ``aiocqhttp:`` 平台；真实 QQ 号一定是纯数字，不会与昵称括号形式冲突。
+    兼容任意平台前缀（如 ``aiocqhttp:`` / ``default:``）；真实 QQ 号一定是
+    纯数字，不会与昵称括号形式冲突。
     """
     users = data.get("users")
     if not isinstance(users, dict):
@@ -183,7 +186,7 @@ def _repair_mention_user_keys(data: dict[str, Any]) -> int:
         match = _MENTION_USER_KEY_RE.match(str(old_key))
         if not match:
             continue
-        new_key = f"aiocqhttp:{match.group('uid')}"
+        new_key = f"{match.group('platform')}:{match.group('uid')}"
         if new_key == old_key:
             continue
         fake = users.pop(old_key)

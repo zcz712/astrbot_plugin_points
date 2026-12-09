@@ -99,6 +99,36 @@
     if (dialog && typeof dialog.close === "function") dialog.close();
   }
 
+  // 页面内确认弹窗：插件页 iframe 的 sandbox 会拦截 window.confirm/alert，
+  // 所有二次确认必须使用 <dialog>。
+  let confirmState = null;
+
+  function confirmDialog(options) {
+    const {
+      title = "确认操作",
+      message = "",
+      confirmText = "确认",
+      danger = true,
+    } = options || {};
+    return new Promise((resolve) => {
+      confirmState = { resolve };
+      $("#dialog-confirm-title").textContent = title;
+      $("#dialog-confirm-message").textContent = message;
+      const ok = $("#dialog-confirm-ok");
+      ok.textContent = confirmText;
+      ok.className = "btn " + (danger ? "btn-danger" : "btn-primary");
+      openDialog("dialog-confirm");
+    });
+  }
+
+  function settleConfirm(result) {
+    if (!confirmState) return;
+    const { resolve } = confirmState;
+    confirmState = null;
+    closeDialog("dialog-confirm");
+    resolve(result);
+  }
+
   // ------------------------------------------------------------------
   // 概览
   // ------------------------------------------------------------------
@@ -683,9 +713,12 @@
   }
 
   async function deleteEcho(id) {
-    if (!window.confirm("确认移除回声 #" + id + "？该操作不可恢复，且积分不退还。")) {
-      return;
-    }
+    const confirmed = await confirmDialog({
+      title: "移除回声 #" + id,
+      message: "确认移除回声 #" + id + "？该操作不可恢复，且积分不退还。",
+      confirmText: "确认移除",
+    });
+    if (!confirmed) return;
     try {
       await apiPost("echo/" + encodeURIComponent(id) + "/delete", {});
       toast("已移除 #" + id, "ok");
@@ -1002,8 +1035,14 @@
       Object.values(state.schema).some((field) =>
         ["list", "object", "dict", "template_list"].includes(field.type)
       );
-    if (risky && !window.confirm("将要保存配置，其中包含 secret 或 JSON 字段，确认继续？")) {
-      return;
+    if (risky) {
+      const confirmed = await confirmDialog({
+        title: "保存配置",
+        message: "将要保存的配置包含 secret 或 JSON 字段，确认继续？",
+        confirmText: "继续保存",
+        danger: false,
+      });
+      if (!confirmed) return;
     }
     try {
       const result = await apiPost(
@@ -1069,7 +1108,12 @@
   }
 
   async function releaseReservation(id) {
-    if (!window.confirm("确认手动释放预留 " + id + "？此操作会归还冻结积分。")) return;
+    const confirmed = await confirmDialog({
+      title: "释放预留",
+      message: "确认手动释放预留 " + id + "？此操作会归还冻结积分。",
+      confirmText: "确认释放",
+    });
+    if (!confirmed) return;
     try {
       await apiPost("reservations/" + encodeURIComponent(id) + "/release", {});
       toast("已释放预留 " + id, "ok");
@@ -1185,6 +1229,14 @@
     // 弹窗关闭按钮
     $$("[data-close]").forEach((button) => {
       button.addEventListener("click", () => closeDialog(button.dataset.close));
+    });
+
+    // 确认弹窗（sandbox iframe 会拦截 window.confirm）
+    $("#dialog-confirm-ok").addEventListener("click", () => settleConfirm(true));
+    $("#dialog-confirm-cancel").addEventListener("click", () => settleConfirm(false));
+    $("#dialog-confirm").addEventListener("cancel", (event) => {
+      event.preventDefault();
+      settleConfirm(false);
     });
   }
 

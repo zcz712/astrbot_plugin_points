@@ -171,6 +171,9 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 安全约束：
 
 - 页面在 WebUI 登录后打开，后端仍校验 `request.username`，未登录返回 401；
+- 独立插件页面运行在 sandbox iframe 内，浏览器原生 `confirm` / `alert` / `prompt`
+  会被静默拦截；所有二次确认（移除回声、释放预留、保存含 secret 的配置等）
+  均使用页面内 `<dialog>` 弹窗实现；
 - 只能操作 `managed_authors` 内的插件，且不能操作自己；
 - 配置保存只接受该插件 `_conf_schema.json` 声明的 key，并按类型校验；
 - `secret` 字段不回显原值，留空表示不修改；
