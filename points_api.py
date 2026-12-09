@@ -64,7 +64,11 @@ API_VERSION = 2
 """当前积分接口的版本号。"""
 
 DEFAULT_PLATFORM = "aiocqhttp"
-"""``user_id`` 不带平台前缀时默认使用的平台。"""
+"""未配置 ``default_platform`` 时，裸 ``user_id`` 使用的兜底平台前缀。
+
+实际部署的 QQ 适配器实例 ID 可能是 ``default`` 等，由插件在运行时通过
+``PointsAPI(default_platform=...)`` / ``update_limits(default_platform=...)`` 注入。
+"""
 
 DEFAULT_RESERVATION_TTL = 600
 """预留默认过期时间（秒）。"""
@@ -131,6 +135,7 @@ class PointsAPI:
         max_points: int = DEFAULT_MAX_POINTS,
         default_ttl: int = DEFAULT_RESERVATION_TTL,
         checkin_points: int = 10,
+        default_platform: str | None = None,
         today: Any = None,
         now: Any = None,
     ) -> None:
@@ -141,6 +146,8 @@ class PointsAPI:
             max_points: 单用户积分上限。
             default_ttl: 预留默认过期秒数。
             checkin_points: 每日签到奖励，供 ``checkin()`` 使用。
+            default_platform: 调用方未显式指定 ``platform`` 时使用的默认
+                平台前缀（应为 QQ 适配器实例的 ID）；缺省为 ``aiocqhttp``。
             today: 返回「今天」日期字符串的函数（默认按 ``now`` 推导）。
             now: 返回当前时间的函数，应返回带时区的 ``datetime``；便于测试。
         """
@@ -148,6 +155,9 @@ class PointsAPI:
         self._max_points = max(0, coerce_int(max_points, DEFAULT_MAX_POINTS))
         self._default_ttl = self._clamp_ttl(default_ttl)
         self._checkin_points = max(0, coerce_int(checkin_points, 10))
+        self._default_platform = (
+            str(default_platform or "").strip() or DEFAULT_PLATFORM
+        )
         self._today = today
         self._now = now
 
@@ -155,12 +165,18 @@ class PointsAPI:
     def max_points(self) -> int:
         return self._max_points
 
+    @property
+    def default_platform(self) -> str:
+        """未显式指定平台时使用的默认平台前缀。"""
+        return self._default_platform
+
     def update_limits(
         self,
         *,
         max_points: int | None = None,
         checkin_points: int | None = None,
         default_ttl: int | None = None,
+        default_platform: str | None = None,
     ) -> None:
         """在配置热更新后同步运行参数（由插件的指令入口调用）。"""
         if max_points is not None:
@@ -169,6 +185,8 @@ class PointsAPI:
             self._checkin_points = max(0, coerce_int(checkin_points, 10))
         if default_ttl is not None:
             self._default_ttl = self._clamp_ttl(default_ttl)
+        if default_platform:
+            self._default_platform = str(default_platform).strip() or DEFAULT_PLATFORM
 
     # ------------------------------------------------------------------
     # 时间与参数校验
@@ -232,9 +250,12 @@ class PointsAPI:
             raise PointsAPIError("request_id 不能包含空白或控制字符")
         return text
 
-    def resolve_key(self, user_id: str | int, platform: str = DEFAULT_PLATFORM) -> str:
+    def resolve_key(
+        self, user_id: str | int, platform: str | None = None
+    ) -> str:
         """把 ``用户ID`` + ``平台`` 解析为用户键。
 
+        ``platform`` 缺省时使用 ``default_platform``（QQ 适配器实例的 ID）。
         也接受已经拼好的完整键（如 ``aiocqhttp:123456``），此时忽略 ``platform``。
         """
         raw = str(user_id if user_id is not None else "").strip()
@@ -249,7 +270,7 @@ class PointsAPI:
             return f"{platform_name}:{inner_id}"
 
         validate_user_id(raw)
-        platform_name = str(platform or "").strip() or DEFAULT_PLATFORM
+        platform_name = str(platform or "").strip() or self._default_platform
         if ":" in platform_name:
             raise PointsAPIError("platform 不能包含「:」")
         return f"{platform_name}:{raw}"
@@ -304,7 +325,7 @@ class PointsAPI:
     # 查询
     # ------------------------------------------------------------------
     async def get_points(
-        self, user_id: str | int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, platform: str | None = None
     ) -> int:
         """返回某个用户的总积分；没有记录时返回 0。"""
         key = self.resolve_key(user_id, platform)
@@ -316,14 +337,14 @@ class PointsAPI:
         return max(0, coerce_int(user.get("points")))
 
     async def get_available_points(
-        self, user_id: str | int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, platform: str | None = None
     ) -> int:
         """返回可用积分（总积分 - 冻结积分）。"""
         profile = await self.get_profile(user_id, platform)
         return int(profile["available"])
 
     async def get_profile(
-        self, user_id: str | int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, platform: str | None = None
     ) -> dict[str, Any]:
         """返回某个用户的积分档案。"""
         key = self.resolve_key(user_id, platform)
@@ -397,6 +418,7 @@ class PointsAPI:
             "total_pages": total_pages,
             "query": str(query or ""),
             "max_points": self._max_points,
+            "default_platform": self._default_platform,
         }
 
     async def get_leaderboard(
@@ -455,7 +477,7 @@ class PointsAPI:
     # 修改
     # ------------------------------------------------------------------
     async def add_points(
-        self, user_id: str | int, amount: int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, amount: int, platform: str | None = None
     ) -> PointsChange:
         """增加积分（超过上限时截断）。"""
         key = self.resolve_key(user_id, platform)
@@ -463,7 +485,7 @@ class PointsAPI:
         return await self._apply(key, value, "add")
 
     async def reduce_points(
-        self, user_id: str | int, amount: int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, amount: int, platform: str | None = None
     ) -> PointsChange:
         """减少积分（只能扣可用部分，不会破坏冻结金额）。"""
         key = self.resolve_key(user_id, platform)
@@ -471,7 +493,7 @@ class PointsAPI:
         return await self._apply(key, value, "reduce")
 
     async def set_points(
-        self, user_id: str | int, amount: int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, amount: int, platform: str | None = None
     ) -> PointsChange:
         """把总积分设置为指定值；不能低于冻结积分。"""
         key = self.resolve_key(user_id, platform)
@@ -515,7 +537,7 @@ class PointsAPI:
     # 签到
     # ------------------------------------------------------------------
     async def checkin(
-        self, user_id: str | int, platform: str = DEFAULT_PLATFORM
+        self, user_id: str | int, platform: str | None = None
     ) -> CheckinResult:
         """执行一次签到；同一天重复调用不会重复加分。"""
         key = self.resolve_key(user_id, platform)
@@ -564,7 +586,7 @@ class PointsAPI:
         user_id: str | int,
         amount: int,
         request_id: str,
-        platform: str = DEFAULT_PLATFORM,
+        platform: str | None = None,
         reason: str = "",
         ttl_seconds: int | None = None,
     ) -> Reservation:

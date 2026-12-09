@@ -105,6 +105,7 @@ class PointsPlugin(Star):
                 "reservation_ttl_seconds", DEFAULT_RESERVATION_TTL, minimum=1
             ),
             checkin_points=self._cfg_int("checkin_points", 10),
+            default_platform=self._default_qq_platform(),
             today=self._today,
             now=self._now,
         )
@@ -124,14 +125,19 @@ class PointsPlugin(Star):
         """迁移旧数据、同步配置并启动预留过期回收任务。"""
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._sync_api_config()
-        migrated = await migrate_legacy_users(self._store, self._data_dir)
-        if migrated:
-            logger.info("积分：首次启动迁移了 %s 个旧用户。", migrated)
-        archive_legacy_file(self._data_dir)
-        if self._store.path.exists():
-            # 触发一次读改写，把旧版 @昵称(QQ) 伪用户在启动时合并落盘
-            async with self._store.transaction():
-                pass
+        try:
+            migrated = await migrate_legacy_users(self._store, self._data_dir)
+            if migrated:
+                logger.info("积分：首次启动迁移了 %s 个旧用户。", migrated)
+            archive_legacy_file(self._data_dir)
+            if self._store.path.exists():
+                # 触发一次读改写，把旧版 @昵称(QQ) 伪用户在启动时合并落盘
+                async with self._store.transaction():
+                    pass
+        except OSError:
+            # 数据文件暂时读不到时跳过启动阶段工作，不让插件加载失败；
+            # 后续指令与过期回收会在读取恢复后正常工作。
+            logger.exception("积分：启动阶段读取数据文件失败，跳过迁移/合并。")
         if self._expiry_task is None or self._expiry_task.done():
             self._expiry_task = asyncio.create_task(self._expiry_loop())
         logger.info("积分插件已加载，数据目录：%s", self._data_dir)
@@ -179,11 +185,31 @@ class PointsPlugin(Star):
             "reservation_ttl_seconds", DEFAULT_RESERVATION_TTL, minimum=1
         )
 
+    def _default_qq_platform(self) -> str:
+        """返回 QQ（aiocqhttp 类型）适配器实例的 ID，作为裸 QQ 号的默认平台。
+
+        实例 ID 由用户配置决定（可能是 ``default`` 等），不能写死
+        ``aiocqhttp``；找不到 QQ 适配器时回退到类型名。
+        """
+        try:
+            instances = self.context.platform_manager.get_insts()
+        except Exception:
+            return "aiocqhttp"
+        for instance in instances:
+            try:
+                meta = instance.meta()
+            except Exception:
+                continue
+            if getattr(meta, "name", "") == "aiocqhttp":
+                return str(getattr(meta, "id", "") or "aiocqhttp")
+        return "aiocqhttp"
+
     def _sync_api_config(self) -> None:
         self.points_api.update_limits(
             max_points=self._max_points(),
             checkin_points=self._checkin_points(),
             default_ttl=self._default_ttl(),
+            default_platform=self._default_qq_platform(),
         )
 
     def _tz(self) -> tzinfo:
@@ -293,10 +319,21 @@ class PointsPlugin(Star):
             mentioned = self._mention_target(event, token)
             return f"{platform}:{mentioned}" if mentioned else None
 
-        # 非 QQ 平台允许非数字 ID；aiocqhttp 的 ID 必须是数字，避免造出伪用户
-        if platform == "aiocqhttp":
+        # 非 QQ 平台允许非数字 ID；QQ 平台的 ID 必须是数字，避免造出伪用户
+        if self._event_is_qq(event):
             return None
         return f"{platform}:{token}"
+
+    @staticmethod
+    def _event_is_qq(event: AstrMessageEvent) -> bool:
+        """消息是否来自 QQ（aiocqhttp 类型）平台。
+
+        用适配器类型名判断而不是实例 ID：实例 ID 随部署而异（如 ``default``）。
+        """
+        try:
+            return event.get_platform_name() == "aiocqhttp"
+        except Exception:  # pragma: no cover - 桩事件可能未实现
+            return False
 
     @staticmethod
     def _mention_ids(event: AstrMessageEvent) -> list[tuple[str, str]]:
@@ -337,7 +374,7 @@ class PointsPlugin(Star):
             return "你"
         platform, _, uid = key.partition(":")
         current = event.get_platform_id() or event.get_platform_name()
-        if platform == "aiocqhttp":
+        if platform == self._default_qq_platform():
             return f"QQ {uid}"
         if platform == current:
             return f"用户 {uid}"
@@ -350,7 +387,12 @@ class PointsPlugin(Star):
     async def cmd_checkin(self, event: AstrMessageEvent):
         """每日签到，领取积分。"""
         self._sync_api_config()
-        result = await self.points_api.checkin(self._user_key(event))
+        try:
+            result = await self.points_api.checkin(self._user_key(event))
+        except OSError:
+            logger.exception("积分：签到时读取数据文件失败。")
+            yield event.plain_result("积分数据暂时无法读取，请稍后再试。")
+            return
         if result.already_checked_in:
             yield event.plain_result(
                 f"今天已经签到过啦～\n"
@@ -377,7 +419,12 @@ class PointsPlugin(Star):
     async def cmd_points(self, event: AstrMessageEvent):
         """查询自己的积分与今日签到状态。"""
         self._sync_api_config()
-        profile = await self.points_api.get_profile(self._user_key(event))
+        try:
+            profile = await self.points_api.get_profile(self._user_key(event))
+        except OSError:
+            logger.exception("积分：查询时读取数据文件失败。")
+            yield event.plain_result("积分数据暂时无法读取，请稍后再试。")
+            return
         lines = [
             f"💰 我的积分：{profile['points']}",
             f"可用积分：{profile['available']}",
@@ -461,6 +508,9 @@ class PointsPlugin(Star):
                 change = await self.points_api.set_points(target_key, amount)
         except PointsAPIError as exc:
             return f"调整积分失败：{exc}"
+        except OSError:
+            logger.exception("积分：调整积分时读写数据文件失败。")
+            return "积分数据暂时无法读写，请稍后再试。"
 
         return self._format_change(event, mode, amount, change, maximum)
 

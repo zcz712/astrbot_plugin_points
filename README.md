@@ -120,6 +120,10 @@ await api.get_reservation("order-1")
 await api.is_linked("astrbot_plugin_echo_chamber")
 ```
 
+> 平台前缀：裸 `user_id` 会拼上「默认平台」（取 QQ 适配器实例的 ID，可能是
+> `default` 等，未识别时回退 `aiocqhttp`）；显式传 `platform` 或直接传
+> 「平台:用户ID」完整键时不受默认值影响。第三方建议始终传完整键或显式 `platform`。
+
 预留语义：
 
 - `reserve_points` 冻结积分：`points` 不变，`reserved` 增加，`available` 减少；
@@ -160,8 +164,9 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 
 用户积分调整（`users/adjust`）规则：
 
-- 不带平台前缀的 `user_id` 按 QQ 号处理，必须是纯数字（防止生成伪用户）；
-  `平台:用户ID` 形式走 PointsAPI 校验；
+- 不带平台前缀的 `user_id` 按 QQ 号处理，落到 QQ 适配器实例的 ID（实例 ID 随部署
+  而异，可能是 `default`；未识别到 QQ 适配器时回退 `aiocqhttp`），必须是纯数字
+  （防止生成伪用户）；`平台:用户ID` 形式走 PointsAPI 校验；
 - `add` 可为没有记录的新 QQ 自动建档；`reduce` / `set` 对没有记录的用户返回 400
   （`set 0` 视为无操作，直接返回零值档案，不建档）；
 - 「减少」只扣可用积分（冻结部分不受影响）；「设置」不能低于冻结积分；

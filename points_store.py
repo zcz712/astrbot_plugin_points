@@ -298,13 +298,19 @@ class PointsStore:
         logger.error("积分：数据文件已损坏，已备份为 %s，将使用空数据启动。", target)
 
     def _load_sync(self) -> dict[str, Any]:
-        if not self._path.exists():
-            return self._empty()
+        """读取数据文件；文件不存在返回空数据，读取失败时上抛。
+
+        把「读不到」当空数据会被后续事务原样写回，覆盖真实文件；因此只有
+        「文件不存在」视为空数据，其余 ``OSError``（文件被占用、权限不足等）
+        一律抛出让事务中止。
+        """
         try:
             text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return self._empty()
         except OSError:
             logger.exception("积分：读取数据文件失败：%s", self._path)
-            return self._empty()
+            raise
         if not text.strip():
             return self._empty()
         try:
@@ -359,13 +365,23 @@ class PointsStore:
         return {"schema_version": SCHEMA_VERSION, "links": {}}
 
     def _load_links_sync(self) -> dict[str, Any]:
-        if not self._links_path.exists():
-            return self._empty_links()
+        """读取链接文件；文件不存在返回空数据，读不到/损坏时上抛。
+
+        链接状态被静默清空会让已链接的插件悄悄回到免费模式，因此这里不吞
+        异常，交由调用方处理（例如回声洞侧会把投稿降级为免费）。
+        """
         try:
-            raw = json.loads(self._links_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            logger.exception("积分：读取链接文件失败：%s", self._links_path)
+            text = self._links_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return self._empty_links()
+        except OSError:
+            logger.exception("积分：读取链接文件失败：%s", self._links_path)
+            raise
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            logger.exception("积分：链接文件损坏：%s", self._links_path)
+            raise
         data = dict(raw) if isinstance(raw, dict) else self._empty_links()
         links = data.get("links")
         data["links"] = (

@@ -93,6 +93,34 @@ class PointsAPITestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PointsAPIError):
             api.resolve_key("10001", platform="a:b")
 
+    async def test_default_platform_is_configurable(self):
+        """未显式指定平台时使用配置的默认平台；显式传参仍优先。"""
+        store = points_store.PointsStore(self._tmpdir / "points-default.json")
+        api = PointsAPI(
+            store,
+            default_platform="default",
+            today=lambda: "2026-12-07",
+            now=self.clock,
+        )
+        self.assertEqual(api.default_platform, "default")
+        change = await api.add_points("10001", 10)
+        self.assertEqual(change.key, "default:10001")
+        self.assertEqual((await api.get_profile("10001"))["key"], "default:10001")
+        self.assertEqual((await api.list_users())["default_platform"], "default")
+        # 显式 platform 优先于默认值
+        self.assertEqual(
+            api.resolve_key("10001", platform="telegram"), "telegram:10001"
+        )
+        # 默认未配置时回落到 aiocqhttp 兜底
+        self.assertEqual(self.api.default_platform, "aiocqhttp")
+        self.assertEqual(self.api.resolve_key("10001"), "aiocqhttp:10001")
+
+    async def test_update_limits_can_change_default_platform(self):
+        self.assertEqual(self.api.default_platform, "aiocqhttp")
+        self.api.update_limits(default_platform="default")
+        self.assertEqual(self.api.default_platform, "default")
+        self.assertEqual(self.api.resolve_key("10001"), "default:10001")
+
     async def test_add_reduce_set(self):
         change = await self.api.add_points("10001", 100)
         self.assertEqual((change.before, change.after, change.delta), (0, 100, 100))

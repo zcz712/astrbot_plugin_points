@@ -14,6 +14,8 @@
     usersQuery: "",
     usersPage: 1,
     usersMaxPoints: 1000000,
+    // 裸 QQ 号建档时使用的默认平台前缀（QQ 适配器实例 ID，随部署而异）
+    defaultPlatform: "aiocqhttp",
     userAdjustTarget: null,
     echo: {
       available: null,
@@ -154,6 +156,7 @@
         page_size: 20,
       });
       state.usersMaxPoints = data.max_points ?? state.usersMaxPoints;
+      if (data.default_platform) state.defaultPlatform = data.default_platform;
       if (!data.items || !data.items.length) {
         const keyword = state.usersQuery.trim();
         const numeric = /^\d+$/.test(keyword);
@@ -170,7 +173,8 @@
         const emptyAdjust = $("#users-empty-adjust");
         if (emptyAdjust) {
           emptyAdjust.addEventListener("click", () => {
-            openUserDialog(keyword, "add");
+            // 输入模式并预填该 QQ 号：仍走后端默认平台建档
+            openUserDialog("", "add", keyword);
           });
         }
         renderPager("#users-pager", 1, 1, () => {});
@@ -193,13 +197,13 @@
           <td>${escapeHtml(user.streak)} / ${escapeHtml(user.total_checkin)}</td>
           <td class="row-actions">
             <button class="btn btn-ghost btn-small" type="button" data-user-add="${escapeHtml(
-              user.user_id
+              user.key
             )}">加分</button>
             <button class="btn btn-ghost btn-small" type="button" data-user-reduce="${escapeHtml(
-              user.user_id
+              user.key
             )}">扣分</button>
             <button class="btn btn-ghost btn-small" type="button" data-user-set="${escapeHtml(
-              user.user_id
+              user.key
             )}">设值</button>
           </td>
         </tr>`
@@ -260,7 +264,7 @@
 
   const USER_ACTION_LABELS = { add: "增加", reduce: "减少", set: "设置" };
 
-  function openUserDialog(userId, action) {
+  function openUserDialog(userId, action, prefill) {
     state.userAdjustTarget = { userId, action };
     $("#dialog-user-target").textContent = userId
       ? "目标用户：" + userId
@@ -276,6 +280,11 @@
     if (!userId) {
       $("#dialog-user-target").innerHTML =
         '目标 QQ 号：<input id="dialog-user-id" class="input input-inline" type="text" placeholder="纯数字 QQ 号" />';
+      const input = $("#dialog-user-id");
+      if (input) {
+        if (prefill) input.value = prefill;
+        input.focus();
+      }
     }
   }
 
@@ -285,14 +294,24 @@
     const hint = $("#dialog-user-hint");
     hint.textContent = "";
     if (!target.userId) {
-      info.textContent = "新 QQ 号用「增加」会自动建档。";
+      info.textContent =
+        "新 QQ 号用「增加」会自动建档（平台前缀：" +
+        (state.defaultPlatform || "aiocqhttp") +
+        "）。";
       return;
     }
     try {
       const data = await apiGet("users", { q: target.userId, page_size: 1 });
-      const user = (data.items || []).find(
-        (item) => item.user_id === target.userId
-      );
+      const items = data.items || [];
+      // 完整键按 key 精确匹配；裸 QQ 号按平台 + user_id 匹配
+      const user = target.userId.includes(":")
+        ? items.find((item) => item.key === target.userId)
+        : items.find(
+            (item) =>
+              item.user_id === target.userId &&
+              (!data.default_platform ||
+                item.platform === data.default_platform)
+          );
       if (!user) {
         info.textContent = "该用户暂无积分记录（用「增加」会自动建档）。";
         return;

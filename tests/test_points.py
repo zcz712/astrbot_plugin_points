@@ -14,6 +14,7 @@ import shutil
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -127,6 +128,15 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
             self.event("签到", umo="aiocqhttp:GroupMessage:55555")
         )
         self.assertIn("今天已经签到过啦", texts[0])
+
+    async def test_checkin_uses_instance_platform_id(self):
+        """签到键用消息来源实例的 ID（真实部署可能是 default）。"""
+        event = self.event(
+            "签到", platform_id="default", umo="default:FriendMessage:10001"
+        )
+        texts = await support.run_handler(self.plugin.cmd_checkin, event)
+        self.assertIn("签到成功", texts[0])
+        self.assertIn("default:10001", self.read_data()["users"])
 
     async def test_checkin_points_hot_config(self):
         self.plugin.config["checkin_points"] = 7
@@ -287,6 +297,52 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("QQ 号格式不正确", texts[0])
         self.assertFalse(self.data_file.exists())
 
+    # ------------------------------------------------------------------
+    # 平台前缀（实例 ID 可能是 default 等，不能写死 aiocqhttp）
+    # ------------------------------------------------------------------
+    async def test_default_platform_follows_qq_instance(self):
+        """目标标签按 QQ 适配器实例 ID 判断，而不是写死 aiocqhttp。"""
+        self.context.platform_manager = support.FakePlatformManager(
+            [support.FakePlatformInstance("default")]
+        )
+        event = support.FakeEvent(
+            "积分增加 10 10002",
+            sender_id="90000",
+            umo="default:FriendMessage:90000",
+            admin=True,
+            platform_id="default",
+        )
+        texts = await support.run_handler(self.plugin.cmd_points_add, event)
+        self.assertIn("QQ 10002", texts[0])
+        self.assertEqual(self.read_data()["users"]["default:10002"]["points"], 10)
+
+    async def test_non_numeric_target_rejected_on_qq_platform(self):
+        """QQ 平台上无法解析的非数字目标要拒绝，不能建成伪用户。"""
+        event = support.FakeEvent(
+            "积分增加 10 某昵称",
+            sender_id="90000",
+            umo="default:FriendMessage:90000",
+            admin=True,
+            platform_id="default",
+        )
+        texts = await support.run_handler(self.plugin.cmd_points_add, event)
+        self.assertIn("QQ 号格式不正确", texts[0])
+        self.assertFalse(self.data_file.exists())
+
+    async def test_non_numeric_target_allowed_off_qq_platform(self):
+        """非 QQ 平台仍允许非数字 ID。"""
+        event = support.FakeEvent(
+            "积分增加 10 bob",
+            sender_id="90000",
+            umo="telegram:FriendMessage:90000",
+            admin=True,
+            platform_id="telegram",
+            platform_name="telegram",
+        )
+        texts = await support.run_handler(self.plugin.cmd_points_add, event)
+        self.assertIn("已为「用户 bob」增加 10 积分", texts[0])
+        self.assertIn("telegram:bob", self.read_data()["users"])
+
     async def test_mention_keys_merged_on_startup(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.data_file.write_text(
@@ -439,6 +495,58 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
         await self.checkin()
         leftovers = list(self.data_dir.glob("*.tmp"))
         self.assertEqual(leftovers, [])
+
+    # ------------------------------------------------------------------
+    # 读失败保护
+    # ------------------------------------------------------------------
+    async def test_read_failure_does_not_overwrite_data(self):
+        """读取失败不能当成空数据写回，覆盖真实文件。"""
+        await self.checkin()
+        original = self.data_file.read_text(encoding="utf-8")
+
+        real_read_text = Path.read_text
+
+        def locked_read_text(path, *args, **kwargs):
+            if path == self.data_file:
+                raise PermissionError(13, "模拟文件被占用")
+            return real_read_text(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(Path, "read_text", locked_read_text),
+            self.assertRaises(OSError),
+        ):
+            async with self.plugin.store.transaction():
+                pass
+        self.assertEqual(self.data_file.read_text(encoding="utf-8"), original)
+
+    async def test_checkin_reports_read_failure(self):
+        """数据文件被占用时签到给出友好提示，而不是抛异常。"""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_file.write_text("{}", encoding="utf-8")
+        real_read_text = Path.read_text
+
+        def locked_read_text(path, *args, **kwargs):
+            if path == self.data_file:
+                raise PermissionError(13, "模拟文件被占用")
+            return real_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", locked_read_text):
+            texts = await self.checkin()
+        self.assertIn("暂时无法读取", texts[0])
+
+    async def test_missing_file_still_creates_data(self):
+        """文件不存在仍按空数据启动并正常写入（回归）。"""
+        self.assertFalse(self.data_file.exists())
+        await self.checkin()
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10001"]["points"], 100)
+
+    async def test_corrupt_links_file_raises(self):
+        """链接文件损坏时上抛，且不会被空数据覆盖。"""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.links_file.write_text("{ broken", encoding="utf-8")
+        with self.assertRaises(json.JSONDecodeError):
+            await self.plugin.store.read_links()
+        self.assertEqual(self.links_file.read_text(encoding="utf-8"), "{ broken")
 
     async def test_links_transaction(self):
         async with self.plugin.store.links_transaction() as data:

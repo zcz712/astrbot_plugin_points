@@ -586,7 +586,10 @@ class PanelAPI:
             return error_response("amount 不能为负数", status_code=400)
 
         api = self._plugin.points_api
-        # 不带平台前缀时按 QQ 处理；aiocqhttp 的 ID 必须纯数字，避免造出伪用户
+        # 先同步运行参数（含默认平台），再解析用户键
+        self._plugin._sync_api_config()
+        # 不带平台前缀时落到默认 QQ 平台（实例 ID 随部署而异，可能是 default）；
+        # QQ 平台的 ID 必须纯数字，避免造出伪用户
         if ":" not in user_id and not user_id.isdigit():
             return error_response(
                 "QQ 号必须是纯数字，或使用「平台:用户ID」格式", status_code=400
@@ -626,7 +629,6 @@ class PanelAPI:
             )
 
         async with self._write_lock:
-            self._plugin._sync_api_config()
             try:
                 if action == "add":
                     change = await api.add_points(key, amount)

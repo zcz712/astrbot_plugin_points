@@ -478,6 +478,28 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
             response = await self._adjust(**body)
             self.assertEqual(response.status_code, 400, body)
 
+    async def test_adjust_uses_qq_instance_platform(self):
+        """裸 QQ 号落到 QQ 适配器实例的 ID，而不是写死的 aiocqhttp。"""
+        self.context.platform_manager = support.FakePlatformManager(
+            [support.FakePlatformInstance("default")]
+        )
+        response = await self._adjust(user_id="10002", action="add", amount=10)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["profile"]["key"], "default:10002")
+        users = (await self.plugin.store.read()).get("users") or {}
+        self.assertIn("default:10002", users)
+
+    async def test_adjust_accepts_full_key_verbatim(self):
+        """完整用户键原样生效，不受默认平台影响。"""
+        self.context.platform_manager = support.FakePlatformManager(
+            [support.FakePlatformInstance("default")]
+        )
+        response = await self._adjust(
+            user_id="aiocqhttp:10003", action="add", amount=5
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["profile"]["key"], "aiocqhttp:10003")
+
     # ------------------------------------------------------------------
     # 回声洞管理代理
     # ------------------------------------------------------------------
@@ -668,6 +690,17 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("window.prompt(", script)
         self.assertIn('id="dialog-confirm"', html)
         self.assertIn("confirmDialog", script)
+
+    async def test_panel_page_targets_full_user_key(self):
+        """行操作按钮必须携带完整用户键，避免落错平台前缀。"""
+        script = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
+        ).read_text(encoding="utf-8")
+        self.assertIn("data-user-add=", script)
+        self.assertIn("escapeHtml(\n              user.key\n            )", script)
+        stale_button = 'data-user-add="${escapeHtml(\n              user.user_id'
+        self.assertNotIn(stale_button, script)
+        self.assertIn("default_platform", script)
 
 
 class FakeClock:

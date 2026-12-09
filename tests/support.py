@@ -57,6 +57,32 @@ class FakeAt:
         self.name = name
 
 
+class FakePlatformMeta:
+    """平台实例元数据桩：id 是实例 ID（如 default），name 是适配器类型名。"""
+
+    def __init__(self, platform_id: str = "aiocqhttp", name: str = "aiocqhttp"):
+        self.id = platform_id
+        self.name = name
+
+
+class FakePlatformInstance:
+    def __init__(self, platform_id: str = "aiocqhttp", name: str = "aiocqhttp"):
+        self._meta = FakePlatformMeta(platform_id, name)
+
+    def meta(self) -> FakePlatformMeta:
+        return self._meta
+
+
+class FakePlatformManager:
+    def __init__(self, instances=None):
+        self._instances = (
+            instances if instances is not None else [FakePlatformInstance()]
+        )
+
+    def get_insts(self) -> list:
+        return list(self._instances)
+
+
 class FakeEvent:
     def __init__(
         self,
@@ -66,6 +92,8 @@ class FakeEvent:
         umo: str = "aiocqhttp:FriendMessage:10001",
         admin: bool = False,
         messages: list | None = None,
+        platform_id: str = "aiocqhttp",
+        platform_name: str = "aiocqhttp",
     ) -> None:
         self.message_str = message_str
         self._sender_id = sender_id
@@ -73,6 +101,9 @@ class FakeEvent:
         self._umo = umo
         self._admin = admin
         self._messages = list(messages or [])
+        # 实例 ID 与适配器类型名分开模拟：真实部署的实例 ID 可能是 default
+        self._platform_id = platform_id
+        self._platform_name = platform_name
         self.role = "admin" if admin else "member"
 
     def get_sender_id(self) -> str:
@@ -82,10 +113,10 @@ class FakeEvent:
         return self._sender_name
 
     def get_platform_name(self) -> str:
-        return "aiocqhttp"
+        return self._platform_name
 
     def get_platform_id(self) -> str:
-        return "aiocqhttp"
+        return self._platform_id
 
     def get_group_id(self) -> str:
         return self._umo.split(":", 2)[2] if "GroupMessage" in self._umo else ""
@@ -134,6 +165,7 @@ class FakeContext:
         self.registered: dict[str, object] = {}
         self.stars: list[FakeStarMeta] = []
         self.web_routes: list[tuple] = []
+        self.platform_manager = FakePlatformManager()
 
     def get_config(self) -> dict:
         return self.config
