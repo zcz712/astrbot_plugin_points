@@ -894,6 +894,18 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn('apiGet("gacha/pools"', script)
         self.assertIn("upload(", script)
 
+    async def test_panel_page_gacha_pool_form_has_no_bundle_fields(self):
+        """抽卡价格 = 单抽价 × 次数；「十连价格 / 多抽次数」字段已删除，不许回归。"""
+        html = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("gacha-pool-multi", html)
+        self.assertNotIn("gacha-pool-size", html)
+        self.assertNotIn("十连价格", html)
+        script = self._panel_scripts()
+        self.assertNotIn("multi_cost", script)
+        self.assertNotIn("multi_size", script)
+
 
 class FakeStatusError(ValueError):
     """带 status_code 的假管理接口异常（对齐 GachaAdminError 约定）。"""
@@ -916,12 +928,10 @@ class FakeGachaAdmin:
                 "name": "测试池",
                 "status": "open",
                 "single_cost": 10,
-                "multi_cost": None,
-                "multi_size": 10,
                 "sort_order": 0,
                 "item_count": 2,
                 "rarities": [
-                    {"key": "R", "name": "R", "level": 1, "weight": 60}
+                    {"key": "普卡", "name": "普卡", "level": 1, "weight": 60}
                 ],
             }
         ]

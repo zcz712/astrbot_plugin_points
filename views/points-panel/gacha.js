@@ -218,9 +218,7 @@ async function renderPoolsView(container) {
       <article class="plugin-card${pool.status === "open" ? "" : " is-disabled"}">
         <div class="plugin-info">
           <h3>${escapeHtml(pool.name)} <code>${escapeHtml(pool.key)}</code></h3>
-          <p class="muted">单抽 ${escapeHtml(pool.single_cost)} · 十连 ${
-        pool.multi_cost == null ? "按单抽×抽数" : escapeHtml(pool.multi_cost)
-      }（${escapeHtml(pool.multi_size)} 抽） · 藏品 ${escapeHtml(
+          <p class="muted">单抽 ${escapeHtml(pool.single_cost)} · 藏品 ${escapeHtml(
         pool.item_count ?? "?"
       )} · 排序 ${escapeHtml(pool.sort_order)}</p>
           <div class="plugin-tags">
@@ -301,9 +299,6 @@ function openPoolDialog(pool) {
   $("#gacha-pool-desc").value = editing ? pool.description || "" : "";
   $("#gacha-pool-status").value = editing ? pool.status : "closed";
   $("#gacha-pool-single").value = editing ? pool.single_cost : 10;
-  $("#gacha-pool-multi").value =
-    editing && pool.multi_cost != null ? pool.multi_cost : "";
-  $("#gacha-pool-size").value = editing ? pool.multi_size : 10;
   $("#gacha-pool-sort").value = editing ? pool.sort_order : 0;
   openDialog("dialog-gacha-pool");
 }
@@ -316,8 +311,6 @@ async function submitPoolDialog(event) {
     description: $("#gacha-pool-desc").value.trim(),
     status: $("#gacha-pool-status").value,
     single_cost: Number.parseInt($("#gacha-pool-single").value, 10) || 0,
-    multi_cost: $("#gacha-pool-multi").value.trim(),
-    multi_size: Number.parseInt($("#gacha-pool-size").value, 10) || 10,
     sort_order: Number.parseInt($("#gacha-pool-sort").value, 10) || 0,
   };
   try {
