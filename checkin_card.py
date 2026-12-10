@@ -834,11 +834,14 @@ def _render_content(
     draw = ImageDraw.Draw(overlay)
     _paste_number_gradient(overlay, (num_x, num_baseline - num_size), number, num_font)
     unit_x = num_x + measure.textlength(number, font=num_font) + 12
+    # 单位与数字共用基线（anchor="ls"）。若按顶部对齐，汉字墨迹会伸到
+    # 数字基线以下 20+ 像素，数字较窄（一位数）时正好压住「连续打卡」标签行。
     draw.text(
-        (unit_x, num_baseline - 12),
+        (unit_x, num_baseline),
         unit,
         font=fontset.font(40, bold=True),
         fill=COLOR_BLUE_DEEP + (255,),
+        anchor="ls",
     )
     draw.text(
         (num_x, num_baseline + 14),
