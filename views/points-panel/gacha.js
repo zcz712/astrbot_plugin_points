@@ -172,6 +172,7 @@ async function reloadView() {
                <input type="file" id="gacha-upload-input" accept="image/*" multiple hidden />
              </label>
              <button class="btn btn-ghost btn-small" type="button" id="gacha-packs-btn">待导入</button>
+             <button class="btn btn-ghost btn-small" type="button" id="gacha-compress-btn" title="压缩库内全部藏品图片，加快抽卡发图">压缩图片</button>
              <button class="btn btn-primary btn-small" type="button" id="gacha-add-item">+ 新建藏品</button>`
           : "";
   }
@@ -708,6 +709,22 @@ function bindItemsToolbar() {
   }
   const packsButton = $("#gacha-packs-btn");
   if (packsButton) packsButton.addEventListener("click", openPacksDialog);
+  const compressButton = $("#gacha-compress-btn");
+  if (compressButton) {
+    compressButton.addEventListener("click", async () => {
+      compressButton.disabled = true;
+      compressButton.textContent = "压缩中…";
+      try {
+        const result = await apiPost("gacha/images/compress", {});
+        toast(result.message || "压缩完成", "ok");
+        await loadGachaTab();
+      } catch (error) {
+        toast("压缩失败：" + errorText(error), "error");
+        compressButton.disabled = false;
+        compressButton.textContent = "压缩图片";
+      }
+    });
+  }
   const zipInput = $("#gacha-zip-input");
   if (zipInput) {
     zipInput.addEventListener("change", async () => {

@@ -1029,6 +1029,12 @@ class PointsPlugin(Star):
                 "上传 zip 解压到待导入目录",
             ),
             (
+                f"/{PLUGIN_NAME}/gacha/images/compress",
+                self.panel.handle_gacha_compress_images,
+                ["POST"],
+                "压缩库内全部藏品图片",
+            ),
+            (
                 f"/{PLUGIN_NAME}/gacha/users",
                 self.panel.handle_gacha_users_get,
                 ["GET"],

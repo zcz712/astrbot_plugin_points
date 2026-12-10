@@ -378,6 +378,30 @@ class GachaPanelMixin:
             message = "压缩包里没有可导入的图片"
         return json_response({**result, "message": message})
 
+    async def handle_gacha_compress_images(self) -> Any:
+        """压缩库内全部藏品图片（数据迁移，缓解聊天记录发图慢）。"""
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_gacha_admin()
+        failure = self._gacha_guard(reason, message)
+        if failure is not None:
+            return failure
+        try:
+            result = await admin.compress_all_images()
+        except ValueError as exc:
+            return self._gacha_error(exc)
+        saved = int(result.get("saved_bytes") or 0)
+        if saved >= 1024 * 1024:
+            size_text = f"{saved / 1024 / 1024:.1f} MB"
+        else:
+            size_text = f"{saved / 1024:.0f} KB"
+        message = (
+            f"压缩完成：{result.get('compressed', 0)} 张，"
+            f"跳过 {result.get('skipped', 0)} 张，释放 {size_text}"
+        )
+        return json_response({**result, "message": message})
+
     # ------------------------------------------------------------------
     # 按 QQ 管理
     # ------------------------------------------------------------------

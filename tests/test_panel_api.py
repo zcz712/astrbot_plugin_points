@@ -1136,6 +1136,7 @@ class FakeGachaAdmin:
         self.fail: Exception | None = None
         self.uploads: list[tuple[int, str, bytes]] = []
         self.zip_uploads: list[tuple[str, bytes]] = []
+        self.compress_calls = 0
         self.image_path: Path | None = None
         self.blocks: list[tuple[str, bool, str]] = []
 
@@ -1196,6 +1197,18 @@ class FakeGachaAdmin:
             "packs": [
                 {"name": "今天穿什么", "images": 1, "has_manifest": False}
             ],
+        }
+
+    async def compress_all_images(self):
+        if self.fail is not None:
+            raise self.fail
+        self.compress_calls += 1
+        return {
+            "compressed": 2,
+            "skipped": 1,
+            "missing": 0,
+            "saved_bytes": 1536 * 1024,
+            "updated": 2,
         }
 
     async def image_file(self, item_id):
@@ -1384,6 +1397,23 @@ class GachaPanelTestCase(unittest.IsolatedAsyncioTestCase):
         self.request.files = {}
         response = await self.panel.handle_gacha_import_zip()
         self.assertEqual(response.status_code, 400)
+
+    async def test_gacha_compress_images_reports_stats(self):
+        await self.link_gacha()
+        response = await self.panel.handle_gacha_compress_images()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.admin.compress_calls, 1)
+        self.assertIn("压缩完成", response.data["message"])
+        self.assertIn("1.5 MB", response.data["message"])
+        self.assertEqual(response.data["updated"], 2)
+        self.assertEqual(response.data["compressed"], 2)
+
+    async def test_gacha_compress_images_maps_admin_error(self):
+        await self.link_gacha()
+        self.admin.fail = FakeStatusError("运行环境缺少 Pillow", 500)
+        response = await self.panel.handle_gacha_compress_images()
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.admin.compress_calls, 0)
 
     async def test_gacha_item_image_serves_file(self):
         await self.link_gacha()
