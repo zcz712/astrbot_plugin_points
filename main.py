@@ -848,6 +848,12 @@ class PointsPlugin(Star):
                 "调整用户积分",
             ),
             (
+                f"/{PLUGIN_NAME}/users/checkin-reset",
+                self.panel.handle_user_checkin_reset,
+                ["POST"],
+                "重置用户签到状态（调试用）",
+            ),
+            (
                 f"/{PLUGIN_NAME}/ledger",
                 self.panel.handle_ledger,
                 ["GET"],

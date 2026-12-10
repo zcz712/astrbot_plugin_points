@@ -20,6 +20,7 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,8 +29,10 @@ from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
 
 try:  # pragma: no cover - 顶层加载时（单元测试）走 except 分支
+    from .points_store import user_record
     from .reservations import PointsAPIError
 except ImportError:
+    from points_store import user_record  # type: ignore[no-redef]
     from reservations import PointsAPIError  # type: ignore[no-redef]
 
 try:
@@ -968,6 +971,103 @@ class PanelAPI(CardPanelMixin, GachaPanelMixin):
                     "delta": change.delta,
                 },
                 "profile": await api.get_profile(key),
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # 用户积分：重置签到状态（调试用，不动积分）
+    # ------------------------------------------------------------------
+    async def handle_user_checkin_reset(self) -> Any:
+        """解除用户「今日已签到」状态，供调试重复签到；积分不做任何变动。
+
+        ``mode``：
+        - ``yesterday``：把 ``last_checkin`` 回退到昨天，连续天数保持，
+          再次签到按连续 +1（恢复「今天还没签」的自然状态）；
+        - ``clear``：``last_checkin`` / ``streak`` / ``total_checkin`` 清零，
+          用于重测首次签到与断签。
+        """
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        body = await self._body()
+        mode = str(body.get("mode") or "").strip().lower()
+        user_id = str(body.get("user_id") or "").strip()
+        if mode not in ("yesterday", "clear"):
+            return error_response(
+                "mode 必须是 yesterday（回退到昨天）或 clear（清空签到记录）",
+                status_code=400,
+            )
+        if not user_id:
+            return error_response("user_id 不能为空", status_code=400)
+        api = self._plugin.points_api
+        self._plugin._sync_api_config()
+        if ":" not in user_id and not user_id.isdigit():
+            return error_response(
+                "QQ 号必须是纯数字，或使用「平台:用户ID」格式", status_code=400
+            )
+        try:
+            key = api.resolve_key(user_id)
+        except PointsAPIError as exc:
+            return error_response(str(exc), status_code=400)
+
+        today = self._plugin._today()
+        try:
+            yesterday = (
+                datetime.fromisoformat(today).date() - timedelta(days=1)
+            ).isoformat()
+        except ValueError:
+            yesterday = ""
+
+        async with self._plugin.store.transaction() as data:
+            users = data.get("users")
+            if not isinstance(users, dict) or key not in users:
+                return error_response("该用户没有积分 / 签到记录", status_code=400)
+            user = user_record(data, key)
+            before = {
+                "last_checkin": str(user.get("last_checkin") or ""),
+                "streak": int(user.get("streak") or 0),
+                "total_checkin": int(user.get("total_checkin") or 0),
+            }
+            changed = False
+            if mode == "yesterday":
+                if before["last_checkin"] == today:
+                    user["last_checkin"] = yesterday
+                    changed = True
+            elif before["last_checkin"] or before["streak"] or before["total_checkin"]:
+                user["last_checkin"] = ""
+                user["streak"] = 0
+                user["total_checkin"] = 0
+                changed = True
+            after = {
+                "last_checkin": str(user.get("last_checkin") or ""),
+                "streak": int(user.get("streak") or 0),
+                "total_checkin": int(user.get("total_checkin") or 0),
+            }
+
+        if changed:
+            logger.info(
+                "积分面板：%s 重置 %s 的签到状态（mode=%s）：%s → %s",
+                self._username(),
+                key,
+                mode,
+                before,
+                after,
+            )
+        if not changed:
+            message = "该用户今天没有签到记录，无需重置。"
+        elif mode == "yesterday":
+            message = "已解除今日签到：积分不变，再次签到按连续天数 +1。"
+        else:
+            message = "已清空签到记录（连续 / 累计归零，积分不变）。"
+        return json_response(
+            {
+                "ok": True,
+                "changed": changed,
+                "key": key,
+                "mode": mode,
+                "before": before,
+                "after": after,
+                "message": message,
             }
         )
 

@@ -394,6 +394,73 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.request.body = body
         return await self.panel.handle_user_adjust()
 
+    # ------------------------------------------------------------------
+    # 用户积分：重置签到状态（调试用，不动积分）
+    # ------------------------------------------------------------------
+    async def _checkin_reset(self, **body):
+        self.request.body = body
+        return await self.panel.handle_user_checkin_reset()
+
+    async def test_checkin_reset_requires_login(self):
+        self.request.username = None
+        self.request.body = {"user_id": "10001", "mode": "yesterday"}
+        response = await self.panel.handle_user_checkin_reset()
+        self.assertEqual(response.status_code, 401)
+        self.request.username = "admin"
+
+    async def test_checkin_reset_yesterday_allows_recheckin_with_streak(self):
+        await self.plugin.points_api.checkin("aiocqhttp:10001")
+        response = await self._checkin_reset(user_id="10001", mode="yesterday")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["changed"])
+        record = (await self.plugin.store.read())["users"]["aiocqhttp:10001"]
+        today = self.plugin._today()
+        self.assertNotEqual(record["last_checkin"], today)
+        self.assertEqual(record["points"], 10)  # 积分不动
+
+        # 解除后可再签：连续天数 +1，积分照常发放
+        result = await self.plugin.points_api.checkin("aiocqhttp:10001")
+        self.assertFalse(result.already_checked_in)
+        self.assertEqual(result.streak, 2)
+        self.assertEqual(result.points, 20)
+
+    async def test_checkin_reset_yesterday_noop_when_not_checked_in(self):
+        await self.plugin.points_api.add_points("aiocqhttp:10001", 5)
+        response = await self._checkin_reset(user_id="10001", mode="yesterday")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["changed"])
+        self.assertIn("无需重置", response.data["message"])
+
+    async def test_checkin_reset_clear_wipes_checkin_only(self):
+        await self.plugin.points_api.checkin("aiocqhttp:10001")
+        response = await self._checkin_reset(user_id="10001", mode="clear")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["changed"])
+        record = (await self.plugin.store.read())["users"]["aiocqhttp:10001"]
+        self.assertEqual(record["last_checkin"], "")
+        self.assertEqual(record["streak"], 0)
+        self.assertEqual(record["total_checkin"], 0)
+        self.assertEqual(record["points"], 10)  # 积分不变
+        # 再次签到按首签处理
+        result = await self.plugin.points_api.checkin("aiocqhttp:10001")
+        self.assertEqual(result.streak, 1)
+        self.assertEqual(result.total_checkin, 1)
+
+    async def test_checkin_reset_validations(self):
+        cases = [
+            ({"user_id": "10001", "mode": "nope"}, "mode 必须是"),
+            ({"user_id": "", "mode": "yesterday"}, "user_id 不能为空"),
+            ({"user_id": "abc", "mode": "yesterday"}, "纯数字"),
+            ({"user_id": "99999", "mode": "yesterday"}, "没有积分 / 签到记录"),
+            ({"mode": "yesterday"}, "user_id 不能为空"),
+        ]
+        for body, fragment in cases:
+            response = await self._checkin_reset(**body)
+            self.assertEqual(response.status_code, 400, body)
+            self.assertIn(fragment, response.data["error"])
+        # 没有记录的用户不会被建档
+        self.assertNotIn("aiocqhttp:99999", (await self.plugin.store.read())["users"])
+
     async def test_adjust_add_creates_and_updates(self):
         response = await self._adjust(
             user_id="10002", action="add", amount=30
@@ -1019,6 +1086,17 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn("data-card-text", script)
         self.assertIn("settings/card-backgrounds/upload", script)
         self.assertIn("settings/card-backgrounds/delete", script)
+
+    async def test_panel_page_has_checkin_reset(self):
+        """用户积分行必须有「重置签到」入口与配套弹窗。"""
+        script = self._panel_scripts()
+        self.assertIn("data-user-checkin-reset", script)
+        self.assertIn("users/checkin-reset", script)
+        html = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn('id="dialog-user-checkin"', html)
+        self.assertIn('name="checkin-reset-mode"', html)
 
 
 class FakeStatusError(ValueError):

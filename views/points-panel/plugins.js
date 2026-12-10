@@ -80,6 +80,9 @@ export async function loadUsers() {
           <button class="btn btn-ghost btn-small" type="button" data-user-set="${escapeHtml(
             user.key
           )}">设值</button>
+          <button class="btn btn-ghost btn-small" type="button" data-user-checkin-reset="${escapeHtml(
+            user.key
+          )}">重置签到</button>
         </td>
       </tr>`
       )
@@ -97,6 +100,11 @@ export async function loadUsers() {
     $$("[data-user-set]").forEach((button) => {
       button.addEventListener("click", () =>
         openUserDialog(button.dataset.userSet, "set")
+      );
+    });
+    $$("[data-user-checkin-reset]").forEach((button) => {
+      button.addEventListener("click", () =>
+        openUserCheckinDialog(button.dataset.userCheckinReset)
       );
     });
     renderPager("#users-pager", data.page, data.total_pages, (page) => {
@@ -210,6 +218,44 @@ async function submitUserAdjust(event) {
   }
 }
 
+// ------------------------------------------------------------------
+// 重置签到状态（调试用，不动积分）
+// ------------------------------------------------------------------
+function openUserCheckinDialog(userKey) {
+  state.userCheckinReset = userKey;
+  $("#dialog-user-checkin-target").textContent = "目标用户：" + userKey;
+  $$('#dialog-user-checkin-modes input[name="checkin-reset-mode"]').forEach(
+    (radio) => {
+      radio.checked = radio.value === "yesterday";
+    }
+  );
+  openDialog("dialog-user-checkin");
+}
+
+async function submitUserCheckinReset(event) {
+  event.preventDefault();
+  const userKey = state.userCheckinReset;
+  if (!userKey) {
+    closeDialog("dialog-user-checkin");
+    return;
+  }
+  const modeRadio = document.querySelector(
+    '#dialog-user-checkin-modes input[name="checkin-reset-mode"]:checked'
+  );
+  const mode = modeRadio ? modeRadio.value : "yesterday";
+  try {
+    const result = await apiPost("users/checkin-reset", {
+      user_id: userKey,
+      mode,
+    });
+    toast(result.message || "已重置签到状态", "ok");
+    closeDialog("dialog-user-checkin");
+    await loadUsers();
+  } catch (error) {
+    toast("重置失败：" + errorText(error), "error");
+  }
+}
+
 export function bindUsersEvents() {
   const runUserSearch = () => {
     state.usersQuery = $("#user-search").value.trim();
@@ -232,6 +278,7 @@ export function bindUsersEvents() {
   $("#user-adjust-new").addEventListener("click", () => openUserDialog("", "add"));
   $("#dialog-user-form").addEventListener("submit", submitUserAdjust);
   $("#dialog-user-actions").addEventListener("change", updateUserInfoLine);
+  $("#dialog-user-checkin-form").addEventListener("submit", submitUserCheckinReset);
 }
 
 // ------------------------------------------------------------------

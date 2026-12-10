@@ -277,6 +277,52 @@
       </form>
     </dialog>
 
+    <!-- 重置签到状态弹窗（调试用，不动积分） -->
+    <dialog id="dialog-user-checkin" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-user-checkin-title">重置签到状态</h3>
+        <button
+          class="btn btn-ghost btn-small"
+          type="button"
+          data-close="dialog-user-checkin"
+        >
+          关闭
+        </button>
+      </div>
+      <form id="dialog-user-checkin-form" class="modal-body">
+        <p class="muted" id="dialog-user-checkin-target">-</p>
+        <div class="seg" id="dialog-user-checkin-modes" role="radiogroup">
+          <label class="seg-item">
+            <input
+              type="radio"
+              name="checkin-reset-mode"
+              value="yesterday"
+              checked
+            />
+            <span>回退到昨天</span>
+          </label>
+          <label class="seg-item">
+            <input type="radio" name="checkin-reset-mode" value="clear" />
+            <span>完全清空</span>
+          </label>
+        </div>
+        <p class="field-hint">
+          「回退到昨天」只解除今日已签状态，积分与连续天数不变，可再次签到继续累计；
+          「完全清空」把连续 / 累计签到清零（积分不变），用于重测首次签到与断签。
+        </p>
+        <div class="modal-actions">
+          <button
+            class="btn btn-ghost"
+            type="button"
+            data-close="dialog-user-checkin"
+          >
+            取消
+          </button>
+          <button class="btn btn-primary" type="submit">确认重置</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- 添加回声弹窗 -->
     <dialog id="dialog-echo-add" class="modal">
       <div class="modal-head">
