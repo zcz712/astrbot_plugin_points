@@ -513,11 +513,12 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.panel.handle_settings_post()).status_code, 401)
         self.request.username = "admin"
 
-    async def test_settings_get_only_exposes_economy_keys(self):
+    async def test_settings_get_only_exposes_managed_keys(self):
         data = (await self.panel.handle_settings_get()).data
         self.assertEqual(
             sorted(data["schema"]),
             [
+                "checkin_card",
                 "checkin_points",
                 "max_points",
                 "reservation_ttl_seconds",
@@ -525,10 +526,112 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertNotIn("managed_authors", data["schema"])
-        # 签到卡片配置在 AstrBot 插件配置页维护，不进面板设置
-        self.assertNotIn("checkin_card", data["schema"])
         self.assertEqual(data["values"]["checkin_points"], 10)
         self.assertFalse(data["readonly"])
+
+    async def test_settings_get_fills_checkin_card_defaults(self):
+        """配置里没有 checkin_card 分组时，读取要按 schema 补齐默认值。"""
+        data = (await self.panel.handle_settings_get()).data
+        card = data["values"]["checkin_card"]
+        self.assertTrue(card["enabled"])
+        self.assertEqual(card["card_side"], "auto")
+        self.assertEqual(card["backgrounds"], [])
+        self.assertEqual(card["background_dir"], "")
+        self.assertEqual(card["font_path"], "")
+        self.assertEqual(card["text"]["title"], "CHECK IN WITH TIANYI")
+        self.assertIn("slogan", card["text"])
+
+    async def test_settings_save_merges_checkin_card(self):
+        self.request.body = {
+            "values": {
+                "checkin_card": {
+                    "enabled": False,
+                    "card_side": "left",
+                    "text": {"slogan": "自定义标语 {name}"},
+                }
+            }
+        }
+        response = await self.panel.handle_settings_post()
+        self.assertEqual(response.status_code, 200, response.data)
+        card = self.plugin.config["checkin_card"]
+        self.assertFalse(card["enabled"])
+        self.assertEqual(card["card_side"], "left")
+        self.assertEqual(card["text"]["slogan"], "自定义标语 {name}")
+        # backgrounds 由上传接口维护，保存不触碰（未上传过时没有该键）
+        self.assertEqual(card.get("backgrounds", []), [])
+        self.assertEqual(self.plugin.config.saved["checkin_card"]["enabled"], False)
+        # 之后再保存别的设置项，卡片配置保持不变
+        self.request.body = {"values": {"checkin_points": 66}}
+        response = await self.panel.handle_settings_post()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.plugin.config["checkin_card"]["card_side"], "left")
+
+    async def test_settings_rejects_bad_checkin_card_values(self):
+        cases = [
+            ({"checkin_card": {"card_side": "center"}}, "之一"),
+            ({"checkin_card": {"backgrounds": ["files/x.jpg"]}}, "上传或删除"),
+            ({"checkin_card": {"text": {"nope": "x"}}}, "未知的卡片文案项"),
+            ({"checkin_card": {"nope": 1}}, "未知的签到卡片配置项"),
+        ]
+        for values, fragment in cases:
+            self.request.body = {"values": values}
+            response = await self.panel.handle_settings_post()
+            self.assertEqual(response.status_code, 400, values)
+            self.assertIn(fragment, response.data["error"])
+        self.assertNotIn("checkin_card", self.plugin.config)
+
+    async def test_card_background_upload_list_image_delete(self):
+        self.request.files = {
+            "file": support.FakeUpload("sky.png", b"\x89PNG-data")
+        }
+        response = await self.panel.handle_card_background_upload()
+        self.assertEqual(response.status_code, 200, response.data)
+        rel = response.data["path"]
+        self.assertEqual(rel, "files/checkin_card/backgrounds/sky.png")
+        target = self.data_dir / "files" / "checkin_card" / "backgrounds" / "sky.png"
+        self.assertTrue(target.exists())
+        self.assertEqual(target.read_bytes(), b"\x89PNG-data")
+        self.assertEqual(self.plugin.config["checkin_card"]["backgrounds"], [rel])
+        self.assertEqual(self.plugin.config.saved["checkin_card"]["backgrounds"], [rel])
+
+        listing = (await self.panel.handle_card_backgrounds_get()).data
+        self.assertEqual(
+            listing["items"], [{"path": rel, "name": "sky.png", "exists": True}]
+        )
+
+        self.request.query = {"path": rel, "as": "base64"}
+        image = await self.panel.handle_card_background_image()
+        self.assertIn("data:image/png;base64,", image.data["data_url"])
+
+        self.request.query = {}
+        self.request.body = {"path": rel}
+        deleted = await self.panel.handle_card_background_delete()
+        self.assertTrue(deleted.data["removed_file"])
+        self.assertFalse(target.exists())
+        self.assertEqual(self.plugin.config["checkin_card"]["backgrounds"], [])
+
+    async def test_card_background_upload_rejects_bad_files(self):
+        cases = [
+            {"file": support.FakeUpload("note.txt", b"x")},  # 扩展名不支持
+            {"file": support.FakeUpload("a.jpg", b"")},  # 内容为空
+            {},  # 缺 file 字段
+        ]
+        for files in cases:
+            self.request.files = files
+            response = await self.panel.handle_card_background_upload()
+            self.assertEqual(response.status_code, 400, files)
+        self.assertFalse(
+            (self.data_dir / "files" / "checkin_card" / "backgrounds").exists()
+        )
+
+    async def test_card_background_delete_rejects_paths_outside_data_dir(self):
+        self.request.body = {"path": "../../escape.jpg"}
+        response = await self.panel.handle_card_background_delete()
+        self.assertEqual(response.status_code, 400)
+        self.request.body = {"path": ""}
+        self.assertEqual(
+            (await self.panel.handle_card_background_delete()).status_code, 400
+        )
 
     async def test_settings_save_applies_immediately(self):
         self.request.body = {
@@ -907,6 +1010,15 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         script = self._panel_scripts()
         self.assertNotIn("multi_cost", script)
         self.assertNotIn("multi_size", script)
+
+    async def test_panel_page_renders_checkin_card_settings(self):
+        """设置页必须渲染签到卡片分组，并提供背景图池的上传 / 删除入口。"""
+        script = self._panel_scripts()
+        self.assertIn("cardFieldRow", script)
+        self.assertIn("data-card-field", script)
+        self.assertIn("data-card-text", script)
+        self.assertIn("settings/card-backgrounds/upload", script)
+        self.assertIn("settings/card-backgrounds/delete", script)
 
 
 class FakeStatusError(ValueError):

@@ -16,6 +16,7 @@ import {
   state,
   switchTab,
   toast,
+  upload,
 } from "./core.js";
 
 // ------------------------------------------------------------------
@@ -345,7 +346,7 @@ export function renderConfigSidebar() {
       state.selected === SETTINGS_TARGET ? " active" : ""
     }" type="button" data-settings-entry>
       <strong>积分中心设置</strong>
-      <span class="muted">签到奖励 · 上限 · 时区</span>
+      <span class="muted">签到 · 卡片 · 上限 · 时区</span>
     </button>`;
   const pluginEntries = linked
     .map(
@@ -371,6 +372,9 @@ export function renderConfigSidebar() {
 }
 
 function fieldRow(key, field, value) {
+  if (key === "checkin_card") {
+    return cardFieldRow(field, value);
+  }
   const type = field.type || "string";
   const label = field.description || key;
   const hint = field.hint ? `<p class="field-hint">${escapeHtml(field.hint)}</p>` : "";
@@ -413,6 +417,182 @@ function fieldRow(key, field, value) {
   </div>`;
 }
 
+// ------------------------------------------------------------------
+// 签到卡片设置（checkin_card 嵌套分组的专属表单）
+// ------------------------------------------------------------------
+function cardFieldRow(field, value) {
+  const items = (field && field.items) || {};
+  const group = value || {};
+  const textItems = (items.text && items.text.items) || {};
+  const textValue = group.text || {};
+  const side = items.card_side || {};
+  const sideOptions = (side.options || []).map((option, index) => ({
+    value: option,
+    label: (side.labels || [])[index] || option,
+  }));
+  const sideSelect = sideOptions.length
+    ? `<select class="input" data-card-field="card_side">${sideOptions
+        .map(
+          (option) =>
+            `<option value="${escapeHtml(option.value)}"${
+              (group.card_side || "auto") === option.value ? " selected" : ""
+            }>${escapeHtml(option.label)}</option>`
+        )
+        .join("")}</select>`
+    : `<input class="input" type="text" data-card-field="card_side" value="${escapeHtml(
+        group.card_side ?? "auto"
+      )}" />`;
+  const textRows = Object.entries(textItems)
+    .map(([key, sub]) => {
+      const label = (sub && sub.description) || key;
+      const raw = textValue[key];
+      const current = raw === undefined ? (sub && sub.default) || "" : raw;
+      return `<div class="card-settings-row card-text-row">
+        <span class="card-label" title="${escapeHtml(key)}">${escapeHtml(label)}</span>
+        <input class="input" type="text" data-card-text="${escapeHtml(
+          key
+        )}" value="${escapeHtml(current)}" />
+      </div>`;
+    })
+    .join("");
+  return `<div class="field card-field" data-field="checkin_card">
+    <label class="field-label">签到卡片 <code>checkin_card</code></label>
+    <div class="card-settings">
+      <div class="card-settings-row">
+        <span class="card-label">启用图片卡片</span>
+        <label class="switch switch-inline"><input type="checkbox" data-card-field="enabled"${
+          group.enabled ? " checked" : ""
+        } /><span></span></label>
+      </div>
+      <div class="card-settings-row">
+        <span class="card-label">卡片位置</span>
+        ${sideSelect}
+      </div>
+      <div class="card-settings-row">
+        <span class="card-label">背景图目录（可选）</span>
+        <input class="input" type="text" data-card-field="background_dir" value="${escapeHtml(
+          group.background_dir ?? ""
+        )}" />
+      </div>
+      <div class="card-settings-row">
+        <span class="card-label">字体文件路径（可选）</span>
+        <input class="input" type="text" data-card-field="font_path" value="${escapeHtml(
+          group.font_path ?? ""
+        )}" />
+      </div>
+      <div class="card-bg-block" data-card-managed>
+        <span class="card-label">背景图池</span>
+        <div id="card-background-grid" class="card-bg-grid">
+          <p class="empty">加载中…</p>
+        </div>
+        <label class="btn btn-ghost btn-small" style="cursor:pointer">上传底图
+          <input type="file" id="card-background-input" accept=".jpg,.jpeg,.png,.webp" multiple hidden />
+        </label>
+        <p class="field-hint">每次签到随机抽一张；文件名以 L- / 左- 开头强制卡片靠左，R- / 右- 靠右。上传与删除立即生效，无需点保存。</p>
+      </div>
+      <div class="card-text-block">
+        <span class="card-label">卡片文案</span>
+        ${textRows}
+      </div>
+    </div>
+  </div>`;
+}
+
+async function loadCardBackgrounds() {
+  const grid = $("#card-background-grid");
+  if (!grid) return;
+  let items = [];
+  try {
+    const data = await apiGet("settings/card-backgrounds");
+    items = data.items || [];
+  } catch (error) {
+    grid.innerHTML = '<p class="empty">加载背景图失败。</p>';
+    toast("加载背景图失败：" + errorText(error), "error");
+    return;
+  }
+  if (!items.length) {
+    grid.innerHTML =
+      '<p class="empty">还没有底图。上传后签到成功将从图池随机抽一张；图池为空时用内置的蓝色渐变底。</p>';
+    return;
+  }
+  grid.innerHTML = items
+    .map(
+      (item) => `
+    <figure class="card-bg-item" data-bg-item="${escapeHtml(item.path)}">
+      <div class="card-bg-thumb"></div>
+      <figcaption title="${escapeHtml(item.path)}">${escapeHtml(item.name)}${
+        item.exists ? "" : ' <span class="badge badge-off">文件缺失</span>'
+      }</figcaption>
+      <button class="btn btn-danger btn-small" type="button" data-card-managed data-bg-del="${escapeHtml(
+        item.path
+      )}">删除</button>
+    </figure>`
+    )
+    .join("");
+  for (const item of items) {
+    const slot = grid.querySelector(`[data-bg-item="${CSS.escape(item.path)}"] .card-bg-thumb`);
+    if (!slot) continue;
+    try {
+      const result = await apiGet("settings/card-backgrounds/image", {
+        path: item.path,
+        as: "base64",
+      });
+      if (result && result.data_url && slot.isConnected) {
+        const img = document.createElement("img");
+        img.src = result.data_url;
+        img.alt = item.name;
+        slot.appendChild(img);
+      }
+    } catch {
+      // 文件缺失或读取失败就保持占位块
+    }
+  }
+  $$("[data-bg-del]").forEach((button) => {
+    button.addEventListener("click", () =>
+      deleteCardBackground(button.dataset.bgDel)
+    );
+  });
+}
+
+async function deleteCardBackground(path) {
+  const confirmed = await confirmDialog({
+    title: "删除底图",
+    message: `确认删除 ${path}？签到图池将不再使用这张图。`,
+    confirmText: "确认删除",
+  });
+  if (!confirmed) return;
+  try {
+    await apiPost("settings/card-backgrounds/delete", { path });
+    toast("已删除底图", "ok");
+    await loadCardBackgrounds();
+  } catch (error) {
+    toast("删除失败：" + errorText(error), "error");
+  }
+}
+
+function bindCardBackgroundUpload() {
+  const input = $("#card-background-input");
+  if (!input) return;
+  input.addEventListener("change", async () => {
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
+    let ok = 0;
+    for (const file of files) {
+      try {
+        await upload("settings/card-backgrounds/upload", file);
+        ok += 1;
+      } catch (error) {
+        toast(`上传 ${file.name} 失败：` + errorText(error), "error");
+      }
+    }
+    if (ok) {
+      toast(`已上传 ${ok} 张底图`, "ok");
+      await loadCardBackgrounds();
+    }
+    input.value = "";
+  });
+}
+
 async function loadFormInto(selected, endpoint, fallbackTitle) {
   state.selected = selected;
   renderConfigSidebar();
@@ -440,6 +620,14 @@ async function loadFormInto(selected, endpoint, fallbackTitle) {
     $$("#config-form input, #config-form textarea").forEach((input) => {
       input.disabled = state.readonly;
     });
+    // 背景图池的管理按钮在只读视图下一律隐藏
+    $$("#config-form [data-card-managed]").forEach((node) => {
+      node.hidden = state.readonly;
+    });
+    if (state.schema.checkin_card && !state.readonly) {
+      await loadCardBackgrounds();
+      bindCardBackgroundUpload();
+    }
     $("#config-actions").hidden = state.readonly;
     $("#config-search").value = "";
     applySearch();
@@ -460,6 +648,7 @@ export async function loadSettings() {
 
 function collectValues() {
   const values = {};
+  collectCardValues(values);
   $$("#config-form [data-key]").forEach((input) => {
     const key = input.dataset.key;
     const field = state.schema[key] || {};
@@ -498,6 +687,23 @@ function collectValues() {
     }
   });
   return values;
+}
+
+// 签到卡片的嵌套控件不占 data-key，单独收集成 checkin_card 分组
+function collectCardValues(values) {
+  const cardInputs = $$("#config-form [data-card-field]");
+  if (!cardInputs.length) return;
+  const card = {};
+  cardInputs.forEach((input) => {
+    card[input.dataset.cardField] =
+      input.type === "checkbox" ? Boolean(input.checked) : input.value.trim();
+  });
+  const texts = {};
+  $$("#config-form [data-card-text]").forEach((input) => {
+    texts[input.dataset.cardText] = input.value;
+  });
+  card.text = texts;
+  values.checkin_card = card;
 }
 
 async function saveConfig(event) {

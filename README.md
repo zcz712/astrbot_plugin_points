@@ -31,7 +31,9 @@
     稀有度与权重（实时百分比）、藏品（缩略图、上传、目录导入）、按 QQ 的
     发放 / 回收 / 禁抽 / 清空（需要收藏集抽卡 v1.0.0+）；
   - 积分流水：按 QQ / 关键字 / 类型筛选，分页浏览；
-  - 积分中心设置：签到奖励、积分上限、预留时长、时区，保存后立即生效；
+  - 积分中心设置：签到奖励、积分上限、预留时长、时区，以及**签到卡片**的
+    开关、位置、字体、文案与背景图池（面板内直接上传 / 删除底图，立即生效），
+    保存后立即生效；
   - 检测作者命中 `managed_authors` 的其他插件；
   - 逐个插件开关「链接」；
   - 在线读取 / 保存这些插件的配置（secret 字段永不回显）；
@@ -196,6 +198,12 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 | GET | `/astrbot_plugin_points/reservations` | 预留列表 |
 | POST | `/astrbot_plugin_points/reservations/cleanup` | 清理过期预留 |
 | POST | `/astrbot_plugin_points/reservations/<id>/release` | 手动释放预留 |
+| GET | `/astrbot_plugin_points/settings` | 积分中心自身设置（含签到卡片，嵌套分组按 schema 补默认值） |
+| POST | `/astrbot_plugin_points/settings` | 保存自身设置（`checkin_card` 逐项校验并与现有配置合并；`backgrounds` 不可由此修改） |
+| GET | `/astrbot_plugin_points/settings/card-backgrounds` | 背景图池列表（上传目录 + 配置清单合并去重） |
+| GET | `/astrbot_plugin_points/settings/card-backgrounds/image` | 背景图内容（`path` + `as=base64` 缩略图） |
+| POST | `/astrbot_plugin_points/settings/card-backgrounds/upload` | 上传背景图（multipart `file`），写入并同步到配置 |
+| POST | `/astrbot_plugin_points/settings/card-backgrounds/delete` | 删除背景图（同时清理上传文件与配置条目） |
 | GET | `/astrbot_plugin_points/echo/status` | 回声洞管理可用状态与计数 |
 | GET | `/astrbot_plugin_points/echo/list` | 回声洞列表（`status`/`mode`/`q`/`page`） |
 | POST | `/astrbot_plugin_points/echo/create` | 直接添加无需审核的回声 |

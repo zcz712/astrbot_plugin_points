@@ -866,6 +866,30 @@ class PointsPlugin(Star):
                 "保存积分中心自身设置",
             ),
             (
+                f"/{PLUGIN_NAME}/settings/card-backgrounds",
+                self.panel.handle_card_backgrounds_get,
+                ["GET"],
+                "签到卡片背景图列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/settings/card-backgrounds/image",
+                self.panel.handle_card_background_image,
+                ["GET"],
+                "签到卡片背景图内容",
+            ),
+            (
+                f"/{PLUGIN_NAME}/settings/card-backgrounds/upload",
+                self.panel.handle_card_background_upload,
+                ["POST"],
+                "上传签到卡片背景图",
+            ),
+            (
+                f"/{PLUGIN_NAME}/settings/card-backgrounds/delete",
+                self.panel.handle_card_background_delete,
+                ["POST"],
+                "删除签到卡片背景图",
+            ),
+            (
                 f"/{PLUGIN_NAME}/echo/status",
                 self.panel.handle_echo_status,
                 ["GET"],

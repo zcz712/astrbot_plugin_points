@@ -38,12 +38,14 @@ except ImportError:  # pragma: no cover - 顶层加载时（单元测试）
     from ledger import KIND_LABELS  # type: ignore[no-redef]
 
 try:
+    from .panel_card import CardPanelMixin
     from .panel_gacha import (
         GACHA_ADMIN_SUPPORTED_VERSIONS,
         GACHA_PLUGIN_NAME,
         GachaPanelMixin,
     )
 except ImportError:  # pragma: no cover - 顶层加载时（单元测试）
+    from panel_card import CardPanelMixin  # type: ignore[no-redef]
     from panel_gacha import (  # type: ignore[no-redef]
         GACHA_ADMIN_SUPPORTED_VERSIONS,
         GACHA_PLUGIN_NAME,
@@ -58,8 +60,15 @@ ECHO_ADMIN_SUPPORTED_VERSIONS = (1,)
 """面板支持的回声洞管理接口版本（echo_admin.ADMIN_API_VERSION）。"""
 
 # 积分中心自身可在面板里编辑的配置项；其余（如 managed_authors）只能在
-# AstrBot 原生配置页修改。
-SETTINGS_KEYS = ("checkin_points", "max_points", "reservation_ttl_seconds", "timezone")
+# AstrBot 原生配置页修改。checkin_card 是嵌套分组（object），按 items
+# 递归转换，背景图池走专门的上传接口而不是 settings。
+SETTINGS_KEYS = (
+    "checkin_points",
+    "max_points",
+    "reservation_ttl_seconds",
+    "timezone",
+    "checkin_card",
+)
 
 
 @dataclass(frozen=True)
@@ -160,7 +169,7 @@ def _timezone_problem(name: Any) -> str:
     return ""
 
 
-class PanelAPI(GachaPanelMixin):
+class PanelAPI(CardPanelMixin, GachaPanelMixin):
     """积分中心页面的后端实现。"""
 
     def __init__(self, plugin: Any, request_getter: Any = None) -> None:
@@ -637,7 +646,7 @@ class PanelAPI(GachaPanelMixin):
                 "name": PLUGIN_NAME,
                 "schema": schema,
                 "values": {
-                    key: self._plugin.config.get(key, field.get("default"))
+                    key: self._setting_value(key, field)
                     for key, field in schema.items()
                 },
                 "secrets": {},
@@ -645,6 +654,33 @@ class PanelAPI(GachaPanelMixin):
                 "message": "保存后立即生效，无需重载插件。",
             }
         )
+
+    def _setting_value(self, key: str, field: Mapping) -> Any:
+        """读取一个设置项的当前值；嵌套分组按 schema 补齐缺失的默认值。"""
+        raw = self._plugin.config.get(key, field.get("default"))
+        if key == "checkin_card":
+            return self._fill_group(raw, field)
+        return raw
+
+    @staticmethod
+    def _fill_group(raw: Any, field: Mapping) -> Any:
+        """按 ``items`` 递归补齐分组里缺失的键（两层：分组 / text）。"""
+        items = field.get("items") if isinstance(field, Mapping) else None
+        base = dict(raw) if isinstance(raw, dict) else {}
+        if not isinstance(items, Mapping):
+            return base
+        filled: dict[str, Any] = {}
+        for name, sub in items.items():
+            if not isinstance(sub, Mapping):
+                continue
+            if sub.get("type") == "object" and isinstance(sub.get("items"), Mapping):
+                inner = base.get(name)
+                filled[name] = PanelAPI._fill_group(
+                    inner if isinstance(inner, dict) else {}, sub
+                )
+            else:
+                filled[name] = base.get(name, sub.get("default"))
+        return filled
 
     def _validate_settings_value(
         self, key: str, value: Any, field: Mapping
@@ -654,6 +690,8 @@ class PanelAPI(GachaPanelMixin):
             converted = self._convert_value(key, value, field)
         except ValueError as exc:
             return None, str(exc)
+        if key == "checkin_card":
+            return self._convert_card_group(key, converted, field)
         if key == "timezone":
             problem = _timezone_problem(converted)
             if problem:
@@ -667,6 +705,56 @@ class PanelAPI(GachaPanelMixin):
             if isinstance(maximum, int) and converted > maximum:
                 return None, f"{key} 不能大于 {maximum}"
         return converted, ""
+
+    def _convert_card_group(
+        self, key: str, value: Any, field: Mapping
+    ) -> tuple[Any, str]:
+        """转换 ``checkin_card`` 分组：逐项校验并与现有配置合并。
+
+        ``backgrounds`` 不接受通过 settings 修改——图池由专门的上传 /
+        删除接口维护，避免整组保存时误覆盖。
+        """
+        items = field.get("items") if isinstance(field, Mapping) else None
+        if not isinstance(items, Mapping):
+            return None, f"{key} 缺少配置定义"
+        if "backgrounds" in value:
+            return None, "背景图池请在「背景图池」区域上传或删除，随改随生效"
+
+        current = self._plugin.config.get(key)
+        merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}
+        for name, sub_value in value.items():
+            sub = items.get(name)
+            if not isinstance(sub, Mapping):
+                return None, f"未知的签到卡片配置项：{name}"
+            kind = str(sub.get("type") or "string")
+            if kind == "bool":
+                merged[name] = _as_bool(sub_value)
+            elif kind == "string":
+                text = str(sub_value).strip()
+                options = sub.get("options")
+                if isinstance(options, list) and options and text not in options:
+                    labels = sub.get("labels") or options
+                    allowed = " / ".join(str(v) for v in labels)
+                    return None, f"{name} 只能是 {allowed} 之一"
+                merged[name] = text
+            elif kind == "object" and name == "text":
+                text_items = sub.get("items")
+                if not isinstance(text_items, Mapping):
+                    return None, "卡片文案缺少配置定义"
+                if not isinstance(sub_value, Mapping):
+                    return None, "卡片文案必须是对象"
+                inner_current = merged.get(name)
+                inner = (
+                    dict(inner_current) if isinstance(inner_current, dict) else {}
+                )
+                for text_key, text_value in sub_value.items():
+                    if text_key not in text_items:
+                        return None, f"未知的卡片文案项：{text_key}"
+                    inner[text_key] = str(text_value)
+                merged[name] = inner
+            else:
+                return None, f"签到卡片配置项 {name} 类型不支持"
+        return merged, ""
 
     async def handle_settings_post(self) -> Any:
         authed = self._require_auth()
