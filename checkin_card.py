@@ -627,6 +627,34 @@ def sanitize_name(
     return text
 
 
+def _ink_top_delta(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont,
+) -> float:
+    """量「顶部锚定」时墨迹顶与锚定点的距离（字体 ascent 相关）。"""
+    bbox = draw.textbbox(xy, text, font=font, anchor="la")
+    return bbox[1] - xy[1]
+
+
+def _draw_ink_top(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    fill,
+) -> None:
+    """把文字**墨迹顶**钉在 ``xy`` 处绘制。
+
+    不同字体的 ascent / cap height 差异很大（微软雅黑与等线在 150px
+    字号下墨迹位置可差 30px），按锚定点定位会让排版随字体漂移；
+    先用 ``textbbox`` 量出偏移再回补，保证任何字体墨迹都落在设计位置。
+    """
+    delta = _ink_top_delta(draw, xy, text, font)
+    draw.text((xy[0], xy[1] - delta), text, font=font, fill=fill)
+
+
 def _draw_tracked(
     draw: ImageDraw.ImageDraw,
     xy: tuple[int, int],
@@ -635,10 +663,13 @@ def _draw_tracked(
     fill,
     tracking: int,
 ) -> None:
-    """带字距地画一行字（标题用）。"""
+    """带字距地画一行字（标题用），墨迹顶钉在 ``xy`` 处。"""
+    if not text:
+        return
+    delta = _ink_top_delta(draw, xy, text, font)
     x, y = xy
     for char in text:
-        draw.text((x, y), char, font=font, fill=fill)
+        draw.text((x, y - delta), char, font=font, fill=fill)
         x += draw.textlength(char, font=font) + tracking
 
 
@@ -732,11 +763,12 @@ def _paste_number_gradient(
     xy: tuple[int, int],
     text: str,
     font: ImageFont.FreeTypeFont,
+    anchor: str = "ls",
 ) -> None:
-    """把大数字用蓝色渐变填充画到卡片上。"""
+    """把大数字用蓝色渐变填充画到卡片上（默认基线锚定）。"""
     mask = Image.new("L", overlay.size, 0)
     mask_draw = ImageDraw.Draw(mask)
-    mask_draw.text(xy, text, font=font, fill=255)
+    mask_draw.text(xy, text, font=font, fill=255, anchor=anchor)
     bbox = mask.getbbox()
     if bbox is None:
         return
@@ -771,24 +803,27 @@ def _render_content(
     draw = ImageDraw.Draw(overlay)
 
     # ---- 标题行：音符图标 + 标题 + 日期 ----
+    # 文字块（标题+日期）与蓝色圆点垂直居中：圆心 pad+22，
+    # 标题墨顶 = 圆心-24、日期墨顶 = 圆心+2，文字块与圆上下齐平。
     icon_cy = pad + 22
     _draw_note_icon(overlay, pad + 22, icon_cy, 22)
     title = settings.text_value("title")
     title_font = fontset.font(21, bold=True)
     _draw_tracked(
         draw,
-        (pad + 62, icon_cy - 12),
+        (pad + 62, icon_cy - 24),
         title,
         title_font,
         COLOR_TITLE + (255,),
         3,
     )
     date_text = f"{data.date_text} • {data.weekday_text}"
-    draw.text(
-        (pad + 62, icon_cy + 14),
+    _draw_ink_top(
+        draw,
+        (pad + 62, icon_cy + 2),
         date_text,
-        font=fontset.font(22),
-        fill=COLOR_SUB + (255,),
+        fontset.font(22),
+        COLOR_SUB + (255,),
     )
 
     # ---- 昵称 + 小星星 ----
@@ -797,7 +832,7 @@ def _render_content(
         data.name, fontset, settings.text_value("fallback_name"), inner_w - 46
     )
     name_font = fontset.font(46, bold=True)
-    draw.text((pad, name_y), name, font=name_font, fill=COLOR_TEXT + (255,))
+    _draw_ink_top(draw, (pad, name_y), name, name_font, COLOR_TEXT + (255,))
     name_w = measure.textlength(name, font=name_font)
     _draw_sparkle(
         draw, pad + name_w + 22, name_y + 26, 12, COLOR_GOLD + (255,)
@@ -807,6 +842,13 @@ def _render_content(
     number = str(data.streak)
     unit = settings.text_value("streak_unit")
     num_size = 150
+    # 数字墨高按字体 cap height 归一：不同字体同样字号的数字高度
+    # 可差 30px（雅黑 115 / 等线 103 / 黑体 105），先放大到统一墨高
+    probe = fontset.font(num_size, bold=True)
+    probe_box = measure.textbbox((0, 0), "0", font=probe)
+    probe_h = probe_box[3] - probe_box[1]
+    if probe_h > 0:
+        num_size = max(60, round(num_size * 150 / probe_h))
     while num_size > 90:
         num_font = fontset.font(num_size, bold=True)
         if (
@@ -819,20 +861,23 @@ def _render_content(
         num_size -= 10
     num_font = fontset.font(num_size, bold=True)
     num_x = pad
-    num_baseline = name_y + 62 + num_size
-    # 光晕（画在内容层下面，稍后合成）
+    # 数字基线是固定布局锚点：cap 归一后数字墨迹恒在 [基线-150, 基线]，
+    # 后续标签与统计行的位置不随字体漂移。
+    num_baseline = name_y + 62 + 150
+    # 光晕（画在内容层下面，稍后合成）；数字与单位统一基线锚定
     glow = Image.new("RGBA", card.size, (0, 0, 0, 0))
     glow_draw = ImageDraw.Draw(glow)
     glow_draw.text(
-        (num_x, num_baseline - num_size),
+        (num_x, num_baseline),
         number,
         font=num_font,
         fill=COLOR_BLUE + (115,),
+        anchor="ls",
     )
     glow = glow.filter(ImageFilter.GaussianBlur(14))
     overlay = Image.alpha_composite(glow, overlay)
     draw = ImageDraw.Draw(overlay)
-    _paste_number_gradient(overlay, (num_x, num_baseline - num_size), number, num_font)
+    _paste_number_gradient(overlay, (num_x, num_baseline), number, num_font)
     unit_x = num_x + measure.textlength(number, font=num_font) + 12
     # 单位与数字共用基线（anchor="ls"）。若按顶部对齐，汉字墨迹会伸到
     # 数字基线以下 20+ 像素，数字较窄（一位数）时正好压住「连续打卡」标签行。
@@ -843,11 +888,12 @@ def _render_content(
         fill=COLOR_BLUE_DEEP + (255,),
         anchor="ls",
     )
-    draw.text(
+    _draw_ink_top(
+        draw,
         (num_x, num_baseline + 14),
         settings.text_value("streak_label"),
-        font=fontset.font(24),
-        fill=COLOR_SUB + (255,),
+        fontset.font(24),
+        COLOR_SUB + (255,),
     )
 
     # ---- 三列统计 ----
@@ -862,12 +908,13 @@ def _render_content(
     for index, (value, label) in enumerate(columns):
         x = pad + int(col_w * index)
         value_font = _shrink_font(fontset, value, 40, col_w - 8, measure)
-        draw.text((x, stats_y), value, font=value_font, fill=COLOR_TEXT + (255,))
-        draw.text(
+        _draw_ink_top(draw, (x, stats_y), value, value_font, COLOR_TEXT + (255,))
+        _draw_ink_top(
+            draw,
             (x, stats_y + 52),
             label,
-            font=stat_label_font,
-            fill=COLOR_SUB + (255,),
+            stat_label_font,
+            COLOR_SUB + (255,),
         )
 
     # ---- 冻结提示（可选；文案留空表示不显示该行）----
@@ -876,11 +923,12 @@ def _render_content(
         note_template = settings.text_template("reserved_note")
         if note_template:
             note = format_text(note_template, values)
-            draw.text(
+            _draw_ink_top(
+                draw,
                 (pad, note_y),
                 note,
-                font=fontset.font(21),
-                fill=COLOR_GREEN_DEEP + (255,),
+                fontset.font(21),
+                COLOR_GREEN_DEEP + (255,),
             )
 
     # ---- 状态条 ----
@@ -891,30 +939,34 @@ def _render_content(
         radius=24,
         fill=COLOR_BLUE + (38,),
     )
-    draw.text(
+    _draw_ink_top(
+        draw,
         (pad + 28, bar_y + 22),
         settings.text_value("status_text"),
-        font=fontset.font(28, bold=True),
-        fill=COLOR_TEXT + (255,),
+        fontset.font(28, bold=True),
+        COLOR_TEXT + (255,),
     )
     hint = settings.text_value("status_hint")
     hint_font = fontset.font(24, bold=True)
     hint_w = measure.textlength(hint, font=hint_font)
-    draw.text(
+    _draw_ink_top(
+        draw,
         (pad + inner_w - 28 - hint_w, bar_y + 24),
         hint,
-        font=hint_font,
-        fill=COLOR_BLUE_DEEP + (255,),
+        hint_font,
+        COLOR_BLUE_DEEP + (255,),
     )
 
     # ---- 底部标语 ----
     slogan = format_text(settings.text_value("slogan"), values)
-    draw.text(
-        (card_w / 2, card_h - 46),
+    slogan_font = fontset.font(22)
+    slogan_w = measure.textlength(slogan, font=slogan_font)
+    _draw_ink_top(
+        draw,
+        (int((card_w - slogan_w) / 2), card_h - 58),
         slogan,
-        font=fontset.font(22),
-        fill=COLOR_SUB + (255,),
-        anchor="ma",
+        slogan_font,
+        COLOR_SUB + (255,),
     )
     return overlay
 

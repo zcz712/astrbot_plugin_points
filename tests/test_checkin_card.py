@@ -35,6 +35,7 @@ TMP_ROOT = Path(__file__).resolve().parent / ".tmp"
 # 本机可验证的字体样本；非 Windows 环境跳过相关用例
 BOLD_FONT = Path("C:/Windows/Fonts/msyhbd.ttc")
 LATIN_FONT = Path("C:/Windows/Fonts/OLDENGL.TTF")
+DENG_FONT = Path("C:/Windows/Fonts/Deng.ttf")
 
 
 def make_tmp_dir() -> Path:
@@ -374,6 +375,85 @@ class CheckinCardTestCase(unittest.TestCase):
     def test_missing_font_path_raises(self):
         with self.assertRaises(cc.CardRenderError):
             cc.find_fonts(str(self.tmp / "no-such-font.ttf"))
+
+    # ------------------------------------------------------------------
+    # 跨字体排版一致性
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _band_top(image: Image.Image, box: tuple[int, int, int, int], thr=200) -> int:
+        """区域内第一段墨迹（连续 4 行以上深色像素）的顶边 y。"""
+        region = image.crop(box).convert("L")
+        px = region.load()
+        width, height = region.size
+        start = None
+        for y in range(height):
+            count = sum(1 for x in range(width) if px[x, y] < thr)
+            if count > 2 and start is None:
+                start = y
+            elif count <= 2 and start is not None:
+                if y - start > 3:
+                    return box[1] + start
+                start = None
+        if start is not None:
+            return box[1] + start
+        raise AssertionError(f"区域 {box} 内没有检测到墨迹")
+
+    @staticmethod
+    def _number_baseline(image: Image.Image) -> int:
+        """数字（蓝色墨迹）的底边 y，用于断言基线锚定。
+
+        只统计强蓝像素（渐变主体），排除高斯模糊光晕混白后的淡蓝尾巴。
+        """
+        box = (490, 540, 600, 790)
+        region = image.crop(box).convert("RGB")
+        px = region.load()
+        width, height = region.size
+        bottom = None
+        for y in range(height):
+            count = sum(
+                1
+                for x in range(width)
+                if px[x, y][2] > px[x, y][0] + 60 and px[x, y][0] < 130
+            )
+            if count > 2:
+                bottom = box[1] + y
+        if bottom is None:
+            raise AssertionError("没有检测到蓝色数字墨迹")
+        return bottom
+
+    @unittest.skipUnless(
+        BOLD_FONT.exists() and DENG_FONT.exists(), "需要本机微软雅黑与等线字体"
+    )
+    def test_layout_consistent_across_fonts(self):
+        """排版不依赖字体度量：换字体后关键文字墨迹位置应保持一致。
+
+        回归背景：早期版本按微软雅黑的度量硬编码排版，用户服务器命中
+        其他字体后数字与多行文字整体下移（最多 30px）。
+        """
+        data = make_data(name="张越轩", streak=1)
+        positions = {}
+        for label, font_path in (
+            ("msyhbd", ""),  # 默认候选表第一个
+            ("deng", str(DENG_FONT)),
+        ):
+            settings = make_settings(self.tmp, font_path=font_path)
+            image = Image.open(
+                io.BytesIO(cc.render_card(data, settings, rng=random.Random(1)))
+            )
+            positions[label] = {
+                "title": self._band_top(image, (540, 355, 940, 400)),
+                "date": self._band_top(image, (540, 398, 940, 440)),
+                "stats_value": self._band_top(image, (630, 738, 780, 806)),
+                "stats_label": self._band_top(image, (630, 800, 780, 862)),
+                "number_bottom": self._number_baseline(image),
+            }
+        reference = positions["msyhbd"]
+        for key, value in positions["deng"].items():
+            # 数字底部允许 12px：检测下沿含渐变深端与光晕的混合像素，
+            # 而两字体归一后的字号不同（光晕范围随之不同）；基线本身
+            # 由 ls 锚定保证。其余文字墨迹顶必须高度一致。
+            tolerance = 12 if key == "number_bottom" else 4
+            self.assertLess(abs(value - reference[key]), tolerance, f"{key} 随字体漂移")
 
 
 if __name__ == "__main__":
