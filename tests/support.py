@@ -45,8 +45,11 @@ def read_json(path: Path) -> dict:
 
 
 class FakeResult:
-    def __init__(self, text: str) -> None:
+    """指令结果的桩：plain_result 只有文字，chain_result 带消息链。"""
+
+    def __init__(self, text: str = "", chain: list | None = None) -> None:
         self.text = text
+        self.chain = list(chain or [])
 
 
 class FakeAt:
@@ -134,6 +137,9 @@ class FakeEvent:
     def plain_result(self, text: str) -> FakeResult:
         return FakeResult(text)
 
+    def chain_result(self, chain: list) -> FakeResult:
+        return FakeResult("", chain=list(chain))
+
 
 class FakeRequest:
     """面板接口用的最小请求对象（登录用户名、查询参数、JSON 体、上传文件）。"""
@@ -214,6 +220,14 @@ async def run_handler(handler, event) -> list[str]:
     results = []
     async for item in handler(event):
         results.append(item.text)
+    return results
+
+
+async def run_handler_results(handler, event) -> list[FakeResult]:
+    """同 :func:`run_handler`，但保留原始结果对象（可断言消息链）。"""
+    results = []
+    async for item in handler(event):
+        results.append(item)
     return results
 
 

@@ -525,6 +525,8 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertNotIn("managed_authors", data["schema"])
+        # 签到卡片配置在 AstrBot 插件配置页维护，不进面板设置
+        self.assertNotIn("checkin_card", data["schema"])
         self.assertEqual(data["values"]["checkin_points"], 10)
         self.assertFalse(data["readonly"])
 

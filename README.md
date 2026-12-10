@@ -13,6 +13,9 @@
 ## 功能
 
 - `/签到`（`/打卡`）：每天一次，按配置奖励积分，自动累计连续签到天数；
+  签到成功默认回复一张**图片卡片**：底图从可配置图池随机抽取，叠加磨砂信息卡
+  （昵称、日期、连续天数、累计签到、总积分、今日获得），自动检测底图人物位置
+  避让卡片，文案与字体均可在配置里自定义；关闭开关或渲染失败时回退为文字；
 - `/积分`（`/我的积分`）：总积分、可用积分、冻结积分与签到状态；
 - `/积分增加|减少|设置`：管理员调整指定用户积分，受冻结预留保护；
 - 对外 `points_api`：供其他插件查询、增减、预留、结算积分（API v2）；
@@ -43,14 +46,17 @@
 2. 在 WebUI 插件管理里启用；
 3. 打开插件页面「积分中心」，或直接使用聊天指令。
 
-依赖：AstrBot `>=4.30.0`（独立插件页面 / Web API）。仅使用 Python 标准库；
-Windows 上建议安装 `tzdata` 以解析 IANA 时区。
+依赖：AstrBot `>=4.30.0`（独立插件页面 / Web API）。除 AstrBot 自带的 Pillow
+（画签到卡片用）外仅使用 Python 标准库；Windows 上建议安装 `tzdata` 以解析
+IANA 时区。字体不随插件分发，自动寻找系统中文字体（微软雅黑 / Noto Sans CJK /
+黑体 / 苹方），找不到时在配置里填 `font_path`。
 
 ## 指令
 
 | 指令 | 权限 | 说明 |
 | --- | --- | --- |
-| `/签到`（`/打卡`） | 所有人 | 每日签到领取积分，同一自然日仅一次 |
+| `/签到`（`/打卡`） | 所有人 | 每日签到领取积分，同一自然日仅一次；成功回复图片卡片 |
+| `/签到卡片预览`（`/卡片预览`） | 管理员 | 用当前数据预览签到卡片，不消耗今天的签到 |
 | `/积分`（`/我的积分`） | 所有人 | 总积分 / 可用 / 冻结 / 签到状态 |
 | `/积分增加 数量 [QQ号]` | 管理员 | 增加积分，超过上限截断 |
 | `/积分减少 数量 [QQ号]` | 管理员 | 减少积分，只扣可用部分 |
@@ -78,13 +84,40 @@ Windows 上建议安装 `tzdata` 以解析 IANA 时区。
 | `ledger_keep_days` | int | 90 | 积分流水保留天数（1-365） |
 | `ledger_keep_per_user` | int | 500 | 每人保留的流水条数上限 |
 | `managed_authors` | list | `["zcz712"]` | 面板允许检测/链接的插件作者 |
+| `checkin_card` | object | 见下 | 签到卡片分组（在插件配置页维护，不进面板设置） |
+
+签到卡片分组（`checkin_card.*`）：
+
+| 配置项 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `enabled` | bool | `true` | 关闭后签到恢复文字回复 |
+| `card_side` | string | `auto` | `auto` 逐张检测底图空侧放卡片；`left` / `right` 固定位置 |
+| `backgrounds` | file | `[]` | 配置页上传底图（jpg / png / webp，多选），每次签到随机抽一张 |
+| `background_dir` | string | 空 | 额外底图目录；留空用数据目录下的 `checkin_card/` |
+| `font_path` | string | 空 | 字体文件路径；留空自动寻找系统中文字体 |
+| `text` | object | 见下 | 卡片文案，支持 `{name}` `{date}` `{weekday}` `{days}` `{total}` `{points}` `{awarded}` `{reserved}` `{available}` 占位符 |
+
+文案项与默认值：标题 `CHECK IN WITH TIANYI`、单位 `天`、`连续打卡`、`累计签到`、
+`总积分`、`今日获得`、`今日已打卡`、`明天再来`、标语 `来和天依一起签到吧~`、
+冻结提示 `其中冻结 {reserved}（可用 {available}）`（留空则不显示该行）、
+替代名 `你`。
+
+底图选择规则：
+
+- 上传列表与目录里的图片合并去重，按 `random` 随机抽取，坏图自动跳过；
+- 图池为空或全部损坏时用内置的天依蓝渐变底；
+- 文件名以 `L-` / `左-` 开头强制卡片靠左，`R-` / `右-` 靠右（检测判错时兜底）；
+- 自动检测对边缘能量取平方比较左右两半，差距不足 1% 视为均衡、默认放右侧；
+  极端杂乱的背景仍可能判错，属概率性启发式。
 
 ## 数据
 
 数据位于 `data/plugin_data/astrbot_plugin_points/`：
 
 - `points.json`：用户积分与预留记录；
-- `links.json`：插件链接状态。
+- `links.json`：插件链接状态；
+- `checkin_card/`：默认底图目录（可用 `background_dir` 改到别处）；
+- `files/checkin_card/backgrounds/`：配置页上传的底图（AstrBot 管理）。
 
 不变式：
 
@@ -218,12 +251,14 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 
 ```bash
 python tests/test_points.py -v
+python tests/test_checkin_card.py -v
 python tests/test_api.py -v
 python tests/test_reservations.py -v
 python tests/test_panel_api.py -v
 ```
 
-测试使用 `tests/stub_astrbot.py` 提供的 AstrBot 模块桩，不依赖 AstrBot 本体。
+测试使用 `tests/stub_astrbot.py` 提供的 AstrBot 模块桩，不依赖 AstrBot 本体；
+`test_checkin_card.py` 需要 Pillow 与系统中文字体（字体相关用例在缺失时自动跳过）。
 
 ## License
 

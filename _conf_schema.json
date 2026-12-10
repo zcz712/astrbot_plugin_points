@@ -9,6 +9,122 @@
       "step": 1
     }
   },
+  "checkin_card": {
+    "type": "object",
+    "description": "签到卡片",
+    "collapsed": true,
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "签到成功回复图片卡片",
+        "hint": "关闭后签到恢复为文字回复。",
+        "default": true
+      },
+      "card_side": {
+        "type": "string",
+        "description": "卡片位置",
+        "hint": "自动会逐张检测底图人物位置，把卡片放在较空的一侧。",
+        "default": "auto",
+        "options": [
+          "auto",
+          "left",
+          "right"
+        ],
+        "labels": [
+          "自动（避让人物）",
+          "靠左",
+          "靠右"
+        ]
+      },
+      "backgrounds": {
+        "type": "file",
+        "description": "背景图池（上传）",
+        "hint": "支持 jpg / png / webp，可多选；每次签到随机抽一张。文件名以 L- / 左- 开头强制卡片靠左，R- / 右- 靠右。",
+        "default": [],
+        "file_types": [
+          "jpg",
+          "jpeg",
+          "png",
+          "webp"
+        ]
+      },
+      "background_dir": {
+        "type": "string",
+        "description": "背景图目录（可选）",
+        "hint": "额外的底图目录，与上传的合并使用；留空用 data/plugin_data/astrbot_plugin_points/checkin_card/。",
+        "default": ""
+      },
+      "font_path": {
+        "type": "string",
+        "description": "字体文件路径（可选）",
+        "hint": "留空自动寻找系统中文字体（微软雅黑 / Noto Sans CJK / 黑体 / 苹方）。",
+        "default": ""
+      },
+      "text": {
+        "type": "object",
+        "description": "卡片文案",
+        "collapsed": true,
+        "items": {
+          "title": {
+            "type": "string",
+            "description": "标题",
+            "default": "CHECK IN WITH TIANYI"
+          },
+          "streak_unit": {
+            "type": "string",
+            "description": "连续天数单位",
+            "default": "天"
+          },
+          "streak_label": {
+            "type": "string",
+            "description": "连续天数说明",
+            "default": "连续打卡"
+          },
+          "total_label": {
+            "type": "string",
+            "description": "累计签到列名",
+            "default": "累计签到"
+          },
+          "points_label": {
+            "type": "string",
+            "description": "总积分列名",
+            "default": "总积分"
+          },
+          "awarded_label": {
+            "type": "string",
+            "description": "今日获得列名",
+            "default": "今日获得"
+          },
+          "status_text": {
+            "type": "string",
+            "description": "状态条文字",
+            "default": "今日已打卡"
+          },
+          "status_hint": {
+            "type": "string",
+            "description": "状态条提示",
+            "default": "明天再来"
+          },
+          "slogan": {
+            "type": "string",
+            "description": "底部标语",
+            "default": "来和天依一起签到吧~"
+          },
+          "reserved_note": {
+            "type": "string",
+            "description": "冻结提示（留空则不显示该行）",
+            "hint": "支持 {reserved} {available} 占位符。",
+            "default": "其中冻结 {reserved}（可用 {available}）"
+          },
+          "fallback_name": {
+            "type": "string",
+            "description": "取不到昵称时的替代名",
+            "default": "你"
+          }
+        }
+      }
+    }
+  },
   "timezone": {
     "type": "string",
     "description": "签到判定使用的时区",

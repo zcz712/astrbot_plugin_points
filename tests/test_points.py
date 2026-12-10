@@ -33,6 +33,9 @@ DEFAULT_CONFIG = {
     "max_points": 1_000_000,
     "reservation_ttl_seconds": 600,
     "managed_authors": ["zcz712"],
+    # 默认关掉签到卡片：既有用例沿用文字回复断言；图片行为在
+    # 显式开启的用例与本目录的 test_checkin_card.py 里覆盖。
+    "checkin_card": {"enabled": False},
 }
 
 
@@ -72,6 +75,12 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
 
     def read_data(self) -> dict:
         return support.read_json(self.data_file)
+
+    def read_users(self) -> dict:
+        """读取 users 键；数据文件尚不存在时视为空（预览不落盘的场景）。"""
+        if not self.data_file.exists():
+            return {}
+        return self.read_data().get("users", {})
 
     def event(self, text: str, **kwargs) -> support.FakeEvent:
         kwargs.setdefault("message_str", text)
@@ -150,6 +159,73 @@ class PointsPluginTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.read_data()["users"]["aiocqhttp:10001"]["points"], 1_000_000
         )
+
+    # ------------------------------------------------------------------
+    # 签到卡片（图片回复）
+    # ------------------------------------------------------------------
+    async def image_checkin(self, **card_config):
+        """开启签到卡片后执行一次签到，返回原始结果对象。"""
+        plugin = self.new_plugin(checkin_card={"enabled": True, **card_config})
+        return await support.run_handler_results(
+            plugin.cmd_checkin, self.event("签到")
+        )
+
+    @staticmethod
+    def assert_image_result(testcase, result):
+        testcase.assertEqual(result.text, "")
+        testcase.assertEqual(len(result.chain), 1)
+        image = result.chain[0]
+        testcase.assertEqual(type(image).__name__, "Image")
+        testcase.assertTrue(image.data.startswith(b"\xff\xd8"))
+        return image
+
+    async def test_checkin_replies_with_image(self):
+        results = await self.image_checkin()
+        self.assertEqual(len(results), 1)
+        self.assert_image_result(self, results[0])
+        # 积分照常入账
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10001"]["points"], 100)
+
+    async def test_checkin_image_when_group_missing(self):
+        """配置里没有 checkin_card 分组时默认启用卡片。"""
+        plugin = self.new_plugin(checkin_card=None)
+        results = await support.run_handler_results(
+            plugin.cmd_checkin, self.event("签到")
+        )
+        self.assert_image_result(self, results[0])
+
+    async def test_checkin_disabled_replies_text(self):
+        results = await self.image_checkin(enabled=False)
+        self.assertIn("签到成功", results[0].text)
+
+    async def test_checkin_render_failure_falls_back_to_text(self):
+        plugin = self.new_plugin(checkin_card={"enabled": True})
+        with mock.patch.object(
+            main, "render_card", side_effect=main.CardRenderError("boom")
+        ):
+            texts = await support.run_handler(
+                plugin.cmd_checkin, self.event("签到")
+            )
+        self.assertIn("签到成功", texts[0])
+        self.assertIn("连续签到：1 天", texts[0])
+        self.assertEqual(self.read_data()["users"]["aiocqhttp:10001"]["points"], 100)
+
+    async def test_preview_requires_admin(self):
+        results = await support.run_handler_results(
+            self.plugin.cmd_checkin_card_preview, self.event("签到卡片预览")
+        )
+        self.assertIn("管理员", results[0].text)
+        self.assertNotIn("aiocqhttp:10001", self.read_users())
+
+    async def test_preview_renders_image_without_consuming_checkin(self):
+        results = await support.run_handler_results(
+            self.plugin.cmd_checkin_card_preview,
+            self.admin_event("签到卡片预览"),
+        )
+        self.assertEqual(len(results), 1)
+        self.assert_image_result(self, results[0])
+        # 预览不产生签到记录
+        self.assertNotIn("aiocqhttp:10001", self.read_users())
 
     # ------------------------------------------------------------------
     # 积分查询

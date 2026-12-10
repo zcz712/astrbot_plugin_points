@@ -1,4 +1,6 @@
-# 本插件只使用 Python 标准库。
+# 除 AstrBot 自带的依赖外，本插件只用到 Pillow 画签到卡片；
+# AstrBot 本体已声明 pillow>=11.2.1，这里写上是为了脱离 AstrBot 跑测试。
+pillow>=11.2.1
 # Windows 没有系统 IANA 时区数据库，zoneinfo 需要 tzdata 才能解析
 # Asia/Shanghai 之类的时区名；Linux/macOS 自带，无需安装。
 tzdata; sys_platform == "win32"

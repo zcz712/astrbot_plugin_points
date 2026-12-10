@@ -29,9 +29,19 @@ from zoneinfo import ZoneInfo
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.message_components import Image
 from astrbot.api.star import Context, Star
 
 try:  # 正常安装时，AstrBot 以 data.plugins.<插件名>.main 的方式导入
+    from .checkin_card import (
+        CardData,
+        CardRenderError,
+        CardSettings,
+        find_fonts,
+        format_date,
+        format_weekday,
+        render_card,
+    )
     from .ledger import (
         DEFAULT_KEEP_DAYS,
         DEFAULT_KEEP_PER_USER,
@@ -59,6 +69,15 @@ except ImportError:  # pragma: no cover - 以顶层模块加载时（例如单�
     import sys as _sys
 
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from checkin_card import (  # type: ignore[no-redef]
+        CardData,
+        CardRenderError,
+        CardSettings,
+        find_fonts,
+        format_date,
+        format_weekday,
+        render_card,
+    )
     from ledger import (  # type: ignore[no-redef]
         DEFAULT_KEEP_DAYS,
         DEFAULT_KEEP_PER_USER,
@@ -162,6 +181,13 @@ class PointsPlugin(Star):
             logger.exception("积分：启动阶段读取数据文件失败，跳过迁移/合并。")
         if self._expiry_task is None or self._expiry_task.done():
             self._expiry_task = asyncio.create_task(self._expiry_loop())
+        card_settings = self._card_settings()
+        if card_settings.enabled:
+            try:
+                fonts = find_fonts(card_settings.font_path)
+                logger.info("积分：签到卡片使用字体：%s", fonts.label)
+            except CardRenderError as exc:
+                logger.warning("积分：签到卡片不可用：%s", exc)
         logger.info("积分插件已加载，数据目录：%s", self._data_dir)
 
     async def terminate(self) -> None:
@@ -432,6 +458,45 @@ class PointsPlugin(Star):
     # ------------------------------------------------------------------
     # 签到
     # ------------------------------------------------------------------
+    def _card_settings(self) -> CardSettings:
+        """解析签到卡片配置；配置里没有该分组时用默认值（启用）。"""
+        return CardSettings.from_config(self.config, self._data_dir)
+
+    def _build_card_data(
+        self,
+        event: AstrMessageEvent,
+        *,
+        points: int,
+        streak: int,
+        total_checkin: int,
+        awarded: int,
+        reserved: int,
+        available: int,
+    ) -> CardData:
+        """把用户数据与当前时间组装成卡片渲染输入。"""
+        try:
+            name = event.get_sender_name() or ""
+        except Exception:  # pragma: no cover - 桩事件未实现时兜底
+            name = ""
+        now = self._now()
+        return CardData(
+            name=name,
+            date_text=format_date(now.date()),
+            weekday_text=format_weekday(now.date()),
+            streak=streak,
+            total=total_checkin,
+            points=points,
+            awarded=awarded,
+            reserved=reserved,
+            available=available,
+        )
+
+    async def _render_card_image(
+        self, data: CardData, settings: CardSettings
+    ) -> bytes:
+        """在线程里渲染卡片，避免阻塞事件循环。"""
+        return await asyncio.to_thread(render_card, data, settings)
+
     @filter.command("签到", alias={"打卡"})
     async def cmd_checkin(self, event: AstrMessageEvent):
         """每日签到，领取积分。"""
@@ -461,7 +526,62 @@ class PointsPlugin(Star):
         if result.reserved:
             lines.append(f"其中冻结：{result.reserved}（可用 {result.available}）")
         lines.append("明天再来就能继续累计连续签到啦！")
+
+        settings = self._card_settings()
+        if settings.enabled:
+            data = self._build_card_data(
+                event,
+                points=result.points,
+                streak=result.streak,
+                total_checkin=result.total_checkin,
+                awarded=result.awarded,
+                reserved=result.reserved,
+                available=result.available,
+            )
+            try:
+                image = await self._render_card_image(data, settings)
+            except Exception:
+                logger.exception("积分：签到卡片渲染失败，本次回退为文字回复。")
+                image = None
+            if image is not None:
+                yield event.chain_result([Image.fromBytes(image)])
+                return
         yield event.plain_result("\n".join(lines))
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("签到卡片预览", alias={"卡片预览"})
+    async def cmd_checkin_card_preview(self, event: AstrMessageEvent):
+        """用当前真实数据预览签到卡片，不消耗今天的签到。"""
+        if not self._is_admin(event):
+            yield event.plain_result("只有管理员才能预览签到卡片。")
+            return
+        self._sync_api_config()
+        try:
+            profile = await self.points_api.get_profile(self._user_key(event))
+        except OSError:
+            logger.exception("积分：预览时读取数据文件失败。")
+            yield event.plain_result("积分数据暂时无法读取，请稍后再试。")
+            return
+        settings = self._card_settings()
+        data = self._build_card_data(
+            event,
+            points=profile["points"],
+            streak=profile["streak"],
+            total_checkin=profile["total_checkin"],
+            awarded=self._checkin_points(),
+            reserved=profile["reserved"],
+            available=profile["available"],
+        )
+        try:
+            image = await self._render_card_image(data, settings)
+        except CardRenderError as exc:
+            yield event.plain_result(f"签到卡片渲染失败：{exc}")
+            return
+        except Exception:
+            logger.exception("积分：签到卡片预览渲染失败。")
+            yield event.plain_result("签到卡片渲染失败，请查看 AstrBot 日志。")
+            return
+        yield event.chain_result([Image.fromBytes(image)])
 
     # ------------------------------------------------------------------
     # 积分查询

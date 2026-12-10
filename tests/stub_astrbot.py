@@ -1,11 +1,12 @@
 """最小 astrbot 模块桩，用于脱离 AstrBot 本体运行积分插件单元测试。
 
-只实现插件真正用到的接口：指令/权限装饰器、MessageChain、Star、logger、
-插件数据目录解析函数，以及独立插件页面用到的 Web API helper。
+只实现插件真正用到的接口：指令/权限装饰器、MessageChain、消息组件（Image）、
+Star、logger、插件数据目录解析函数，以及独立插件页面用到的 Web API helper。
 """
 
 from __future__ import annotations
 
+import base64
 import logging
 import sys
 import types
@@ -87,6 +88,39 @@ class AstrMessageEvent:
     """事件基类桩（仅用于类型注解）。"""
 
 
+class Image:
+    """``astrbot.api.message_components.Image`` 桩：记录构造参数供断言。"""
+
+    def __init__(self, file: str = "", **kwargs) -> None:
+        self.file = file
+        self.path = str(kwargs.get("path") or "")
+        self.url = ""
+        self.data: bytes = kwargs.get("data") or b""
+
+    @staticmethod
+    def fromFileSystem(path) -> Image:
+        resolved = Path(path).resolve(strict=False)
+        return Image(resolved.as_uri(), path=str(resolved))
+
+    @staticmethod
+    def fromURL(url: str) -> Image:
+        image = Image(url)
+        image.url = url
+        return image
+
+    @staticmethod
+    def fromBase64(base64_data: str) -> Image:
+        image = Image(f"base64://{base64_data}")
+        image.data = base64.b64decode(base64_data)
+        return image
+
+    @staticmethod
+    def fromBytes(data: bytes) -> Image:
+        image = Image(f"base64://{base64.b64encode(data).decode()}")
+        image.data = data
+        return image
+
+
 class _SimpleResponse:
     def __init__(self, data, status_code=200):
         self.data = data
@@ -132,6 +166,9 @@ def install() -> None:
     event.MessageChain = MessageChain
     event.__path__ = []
 
+    message_components = types.ModuleType("astrbot.api.message_components")
+    message_components.Image = Image
+
     star = types.ModuleType("astrbot.api.star")
     star.Context = Context
     star.Star = Star
@@ -158,6 +195,7 @@ def install() -> None:
         "astrbot": astrbot,
         "astrbot.api": api,
         "astrbot.api.event": event,
+        "astrbot.api.message_components": message_components,
         "astrbot.api.star": star,
         "astrbot.api.web": web,
         "astrbot.api.util": util,
@@ -170,6 +208,7 @@ def install() -> None:
     astrbot.api = api
     astrbot.core = core
     api.event = event
+    api.message_components = message_components
     api.star = star
     api.web = web
     api.util = util
