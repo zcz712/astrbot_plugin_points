@@ -1023,6 +1023,12 @@ class PointsPlugin(Star):
                 "导入待导入目录",
             ),
             (
+                f"/{PLUGIN_NAME}/gacha/import-zip",
+                self.panel.handle_gacha_import_zip,
+                ["POST"],
+                "上传 zip 解压到待导入目录",
+            ),
+            (
                 f"/{PLUGIN_NAME}/gacha/users",
                 self.panel.handle_gacha_users_get,
                 ["GET"],

@@ -338,6 +338,37 @@ class GachaPanelMixin:
             return self._gacha_error(exc)
         return json_response({**result, "message": "导入完成，卡池默认关闭"})
 
+    async def handle_gacha_import_zip(self) -> Any:
+        """接收 zip 压缩包，解压到抽卡插件的 packs/ 待导入目录。"""
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        admin, reason, message = await self._resolve_gacha_admin()
+        failure = self._gacha_guard(reason, message)
+        if failure is not None:
+            return failure
+        upload = await self._gacha_upload_file()
+        if upload is None:
+            return error_response("缺少上传文件字段 file", status_code=400)
+        _, filename, data = upload
+        if not data:
+            return error_response("上传文件为空", status_code=400)
+        try:
+            result = await admin.import_zip(filename, data)
+        except ValueError as exc:
+            return self._gacha_error(exc)
+        added = result.get("added") or []
+        if added:
+            summary = "、".join(
+                f"{item['name']}（{item['images']} 图）" for item in added[:5]
+            )
+            if len(added) > 5:
+                summary += f" 等 {len(added)} 个包"
+            message = f"已解压到待导入：{summary}，逐个「导入为卡池」即可"
+        else:
+            message = "压缩包里没有可导入的图片"
+        return json_response({**result, "message": message})
+
     # ------------------------------------------------------------------
     # 按 QQ 管理
     # ------------------------------------------------------------------

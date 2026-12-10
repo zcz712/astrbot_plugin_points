@@ -1135,6 +1135,7 @@ class FakeGachaAdmin:
         }
         self.fail: Exception | None = None
         self.uploads: list[tuple[int, str, bytes]] = []
+        self.zip_uploads: list[tuple[str, bytes]] = []
         self.image_path: Path | None = None
         self.blocks: list[tuple[str, bool, str]] = []
 
@@ -1183,6 +1184,19 @@ class FakeGachaAdmin:
             raise self.fail
         self.uploads.append((int(pool_id), filename, data))
         return {"image": f"images/demo/{filename}", "item": {"key": "card"}}
+
+    async def import_zip(self, filename, data):
+        if self.fail is not None:
+            raise self.fail
+        self.zip_uploads.append((filename, data))
+        return {
+            "added": [{"name": "今天穿什么", "images": 1}],
+            "skipped": ["织梦/织梦_video.mp4"],
+            "skipped_total": 1,
+            "packs": [
+                {"name": "今天穿什么", "images": 1, "has_manifest": False}
+            ],
+        }
 
     async def image_file(self, item_id):
         if self.image_path is None:
@@ -1351,6 +1365,25 @@ class GachaPanelTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.admin.uploads, [(1, "card.png", b"png-bytes")])
         self.assertEqual(response.data["item"]["key"], "card")
+
+    async def test_gacha_import_zip_passes_file_to_admin(self):
+        await self.link_gacha()
+        self.request.files = {
+            "file": support.FakeUpload("闪耀.zip", b"zip-bytes")
+        }
+        response = await self.panel.handle_gacha_import_zip()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.admin.zip_uploads, [("闪耀.zip", b"zip-bytes")])
+        self.assertIn("已解压", response.data["message"])
+        self.assertIn("今天穿什么", response.data["message"])
+        self.assertEqual(response.data["skipped_total"], 1)
+        self.assertEqual(len(response.data["packs"]), 1)
+
+    async def test_gacha_import_zip_requires_file_field(self):
+        await self.link_gacha()
+        self.request.files = {}
+        response = await self.panel.handle_gacha_import_zip()
+        self.assertEqual(response.status_code, 400)
 
     async def test_gacha_item_image_serves_file(self):
         await self.link_gacha()

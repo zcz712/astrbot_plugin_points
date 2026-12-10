@@ -573,9 +573,16 @@
         </button>
       </div>
       <div class="modal-body">
+        <div class="field-row">
+          <label class="btn btn-ghost btn-small" style="cursor:pointer">上传 zip 到待导入
+            <input type="file" id="gacha-zip-input" accept=".zip,application/zip" hidden />
+          </label>
+          <span class="muted">zip 顶层每个目录一个包；忽略视频等非图片文件。</span>
+        </div>
         <div id="gacha-packs-list"><p class="empty">加载中…</p></div>
         <p class="field-hint">
-          导入会创建一个默认关闭的卡池；稀有度与藏品导入后可继续在面板里调整。
+          导入会创建一个默认关闭的卡池；稀有度与藏品导入后可继续在面板里调整。文件名尾部的
+          _image 后缀会在导入时自动去掉。
         </p>
       </div>
     </dialog>

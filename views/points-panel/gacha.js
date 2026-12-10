@@ -708,6 +708,27 @@ function bindItemsToolbar() {
   }
   const packsButton = $("#gacha-packs-btn");
   if (packsButton) packsButton.addEventListener("click", openPacksDialog);
+  const zipInput = $("#gacha-zip-input");
+  if (zipInput) {
+    zipInput.addEventListener("change", async () => {
+      const file = (zipInput.files || [])[0];
+      zipInput.value = "";
+      if (file) await uploadPackZip(file);
+    });
+  }
+}
+
+async function uploadPackZip(file) {
+  try {
+    const result = await upload("gacha/import-zip", file);
+    toast(result.message || "zip 已解压到待导入", "ok");
+    if (result.skipped_total > 0) {
+      toast(`另有 ${result.skipped_total} 个非图片/不安全条目被跳过`, "error");
+    }
+    await openPacksDialog();
+  } catch (error) {
+    toast("zip 解压失败：" + errorText(error), "error");
+  }
 }
 
 async function openPacksDialog() {
@@ -730,7 +751,7 @@ async function openPacksDialog() {
             </div>`
           )
           .join("")
-      : '<p class="empty">没有待导入目录。把图片目录放到插件数据目录的 packs/ 下即可。</p>';
+      : '<p class="empty">没有待导入目录。上传上方 zip，或把图片目录放到插件数据目录的 packs/ 下即可。</p>';
     $$("[data-pack-import]").forEach((button) => {
       button.addEventListener("click", () =>
         importPack(button.dataset.packImport)
