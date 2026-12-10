@@ -336,7 +336,16 @@ class GachaPanelMixin:
             result = await admin.import_pack(name, pool_key=pool_key)
         except ValueError as exc:
             return self._gacha_error(exc)
-        return json_response({**result, "message": "导入完成，卡池默认关闭"})
+        message = "导入完成，卡池默认关闭"
+        cleaned = result.get("cleaned")
+        if cleaned:
+            freed = int(cleaned.get("bytes") or 0)
+            if freed >= 1024 * 1024:
+                size_text = f"{freed / 1024 / 1024:.1f} MB"
+            else:
+                size_text = f"{freed / 1024:.0f} KB"
+            message += f"，已清理源文件释放 {size_text}"
+        return json_response({**result, "message": message})
 
     async def handle_gacha_import_zip(self) -> Any:
         """接收 zip 压缩包，解压到抽卡插件的 packs/ 待导入目录。"""

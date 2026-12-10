@@ -766,7 +766,11 @@ async function openPacksDialog() {
 async function importPack(name) {
   try {
     const result = await apiPost("gacha/import", { pack: name });
-    toast(`已导入「${result.pool.name}」：${result.created} 个藏品（卡池默认关闭）`, "ok");
+    toast(
+      result.message ||
+        `已导入「${result.pool.name}」：${result.created} 个藏品（卡池默认关闭）`,
+      "ok"
+    );
     closeDialog("dialog-gacha-packs");
     await loadGachaTab();
   } catch (error) {
