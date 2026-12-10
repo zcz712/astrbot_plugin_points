@@ -101,6 +101,13 @@ def error_response(message, status_code=400):
     return _SimpleResponse({"error": message}, status_code)
 
 
+def file_response(path, filename=None, content_type=None):
+    """文件响应桩：记录路径与类型，供上传/图片测试断言。"""
+    return _SimpleResponse(
+        {"file": str(path), "filename": filename, "content_type": content_type}
+    )
+
+
 def get_astrbot_data_path() -> str:
     return str(Path.cwd() / "data")
 
@@ -133,6 +140,7 @@ def install() -> None:
     web = types.ModuleType("astrbot.api.web")
     web.json_response = json_response
     web.error_response = error_response
+    web.file_response = file_response
     web.request = SimpleNamespace(username=None)
 
     util = types.ModuleType("astrbot.api.util")

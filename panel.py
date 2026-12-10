@@ -14,11 +14,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from astrbot.api import logger
 from astrbot.api.web import error_response, json_response, request
@@ -28,12 +32,85 @@ try:  # pragma: no cover - 顶层加载时（单元测试）走 except 分支
 except ImportError:
     from reservations import PointsAPIError  # type: ignore[no-redef]
 
+try:
+    from .ledger import KIND_LABELS
+except ImportError:  # pragma: no cover - 顶层加载时（单元测试）
+    from ledger import KIND_LABELS  # type: ignore[no-redef]
+
+try:
+    from .panel_gacha import (
+        GACHA_ADMIN_SUPPORTED_VERSIONS,
+        GACHA_PLUGIN_NAME,
+        GachaPanelMixin,
+    )
+except ImportError:  # pragma: no cover - 顶层加载时（单元测试）
+    from panel_gacha import (  # type: ignore[no-redef]
+        GACHA_ADMIN_SUPPORTED_VERSIONS,
+        GACHA_PLUGIN_NAME,
+        GachaPanelMixin,
+    )
+
 PLUGIN_NAME = "astrbot_plugin_points"
 ECHO_PLUGIN_NAME = "astrbot_plugin_echo_chamber"
 """回声洞插件名；面板通过运行时能力探测管理它，不导入其代码。"""
 
 ECHO_ADMIN_SUPPORTED_VERSIONS = (1,)
 """面板支持的回声洞管理接口版本（echo_admin.ADMIN_API_VERSION）。"""
+
+# 积分中心自身可在面板里编辑的配置项；其余（如 managed_authors）只能在
+# AstrBot 原生配置页修改。
+SETTINGS_KEYS = ("checkin_points", "max_points", "reservation_ttl_seconds", "timezone")
+
+
+@dataclass(frozen=True)
+class SuitePluginSpec:
+    """同作者插件暴露给面板的管理接口约定。
+
+    面板只依赖 ``ADMIN_API_VERSION`` 与方法签名，不导入对方代码；通过运行时
+    探测插件实例上的 ``attr`` 属性完成握手。
+    """
+
+    label: str
+    attr: str
+    versions: tuple[int, ...]
+    messages: dict[str, str] = dataclass_field(default_factory=dict)
+
+
+SUITE_PLUGIN_SPECS: dict[str, SuitePluginSpec] = {
+    ECHO_PLUGIN_NAME: SuitePluginSpec(
+        label="回声洞",
+        attr="echo_admin_api",
+        versions=ECHO_ADMIN_SUPPORTED_VERSIONS,
+        messages={
+            "not_installed": "未安装回声洞插件（astrbot_plugin_echo_chamber）。",
+            "not_managed": "回声洞插件作者不在可管理作者列表内。",
+            "inactive": "回声洞插件未启用。",
+            "unsupported": (
+                "回声洞插件缺少受支持的管理接口（需要 v2.2.0 及以上），请升级后重试。"
+            ),
+            "not_linked": "回声洞尚未链接到积分中心；链接后即可在这里浏览与审核回声。",
+        },
+    ),
+    GACHA_PLUGIN_NAME: SuitePluginSpec(
+        label="收藏集抽卡",
+        attr="gacha_admin_api",
+        versions=GACHA_ADMIN_SUPPORTED_VERSIONS,
+        messages={
+            "not_installed": (
+                "未安装收藏集抽卡插件（astrbot_plugin_collection_gacha）。"
+            ),
+            "not_managed": "收藏集抽卡插件作者不在可管理作者列表内。",
+            "inactive": "收藏集抽卡插件未启用。",
+            "unsupported": (
+                "收藏集抽卡插件缺少受支持的管理接口"
+                "（需要 v1.0.0 及以上），请升级后重试。"
+            ),
+            "not_linked": (
+                "收藏集抽卡尚未链接到积分中心；链接后即可在这里管理卡池与藏品。"
+            ),
+        },
+    ),
+}
 
 
 def _default_request() -> Any:
@@ -61,7 +138,29 @@ def _as_bool(value: Any) -> bool:
     raise ValueError(f"无法把 {value!r} 解析为布尔值")
 
 
-class PanelAPI:
+def _timezone_problem(name: Any) -> str:
+    """校验时区名；返回错误文案，空字符串表示通过。
+
+    本机没有可用的时区数据库时（如 Windows 未安装 ``tzdata``）不做解析校验，
+    否则合法的 IANA 时区名也会被拒绝；插件运行时会回退到系统时区并告警。
+    """
+    text = str(name).strip()
+    if not text:
+        return ""
+    if any(char.isspace() for char in text) or ":" in text:
+        return f"时区「{text}」格式不正确，请使用 IANA 时区名，例如 Asia/Shanghai"
+    try:
+        ZoneInfo("UTC")
+    except Exception:
+        return ""
+    try:
+        ZoneInfo(text)
+    except Exception:
+        return f"时区「{text}」无法解析，请使用 IANA 时区名，例如 Asia/Shanghai"
+    return ""
+
+
+class PanelAPI(GachaPanelMixin):
     """积分中心页面的后端实现。"""
 
     def __init__(self, plugin: Any, request_getter: Any = None) -> None:
@@ -461,28 +560,9 @@ class PanelAPI:
                 return error_response(str(exc), status_code=400)
 
         async with self._write_lock:
-            for key, value in converted.items():
-                try:
-                    config[key] = value
-                except TypeError:
-                    return error_response("配置对象不可写", status_code=500)
-
-            saver = getattr(config, "save_config_async", None)
-            try:
-                if saver is not None:
-                    try:
-                        await saver(converted)
-                    except TypeError:
-                        await saver()
-                else:
-                    legacy = getattr(config, "save_config", None)
-                    if legacy is not None:
-                        legacy()
-            except Exception:
-                logger.exception("积分：保存插件 %s 的配置失败。", name)
-                return error_response(
-                    "保存配置失败，请查看 AstrBot 日志", status_code=500
-                )
+            failed = await self._write_config(config, converted, f"插件 {name}")
+            if failed is not None:
+                return failed
 
         return json_response(
             {
@@ -490,6 +570,136 @@ class PanelAPI:
                 "needs_reload": False,
                 "saved_keys": sorted(converted),
                 "message": "配置已保存；如未生效请重载该插件。",
+            }
+        )
+
+    async def _write_config(
+        self, config: Any, converted: dict[str, Any], label: str
+    ) -> Any | None:
+        """写入并保存配置；保存失败时回滚内存值并返回错误响应。
+
+        调用方需要持有写锁。返回 ``None`` 表示成功。
+        """
+        previous = {key: config.get(key) for key in converted}
+        try:
+            for key, value in converted.items():
+                config[key] = value
+        except TypeError:
+            return error_response("配置对象不可写", status_code=500)
+
+        saver = getattr(config, "save_config_async", None)
+        try:
+            if saver is not None:
+                try:
+                    await saver(converted)
+                except TypeError:
+                    await saver()
+            else:
+                legacy = getattr(config, "save_config", None)
+                if legacy is not None:
+                    legacy()
+        except Exception:
+            logger.exception("积分：保存%s的配置失败。", label)
+            for key, value in previous.items():
+                with contextlib.suppress(Exception):
+                    config[key] = value
+            return error_response(
+                "保存配置失败，请查看 AstrBot 日志", status_code=500
+            )
+        return None
+
+    # ------------------------------------------------------------------
+    # 积分中心自身设置（签到奖励、上限、预留时长、时区）
+    # ------------------------------------------------------------------
+    def _settings_schema(self) -> dict[str, Any]:
+        """积分中心自身可编辑配置的 schema，取自 ``_conf_schema.json``。"""
+        schema: Any = getattr(self._plugin.config, "schema", None)
+        if not isinstance(schema, Mapping) or not schema:
+            schema_file = Path(__file__).resolve().parent / "_conf_schema.json"
+            try:
+                schema = json.loads(schema_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                logger.exception("积分：读取自身配置 schema 失败：%s", schema_file)
+                schema = {}
+        return {
+            key: field
+            for key, field in (schema or {}).items()
+            if key in SETTINGS_KEYS and isinstance(field, Mapping)
+        }
+
+    async def handle_settings_get(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        schema = self._settings_schema()
+        return json_response(
+            {
+                "name": PLUGIN_NAME,
+                "schema": schema,
+                "values": {
+                    key: self._plugin.config.get(key, field.get("default"))
+                    for key, field in schema.items()
+                },
+                "secrets": {},
+                "readonly": False,
+                "message": "保存后立即生效，无需重载插件。",
+            }
+        )
+
+    def _validate_settings_value(
+        self, key: str, value: Any, field: Mapping
+    ) -> tuple[Any, str]:
+        """转换并校验一个设置项；返回 ``(转换后的值, 错误文案)``。"""
+        try:
+            converted = self._convert_value(key, value, field)
+        except ValueError as exc:
+            return None, str(exc)
+        if key == "timezone":
+            problem = _timezone_problem(converted)
+            if problem:
+                return None, problem
+        slider = field.get("slider")
+        if isinstance(slider, Mapping) and isinstance(converted, int):
+            minimum = slider.get("min")
+            maximum = slider.get("max")
+            if isinstance(minimum, int) and converted < minimum:
+                return None, f"{key} 不能小于 {minimum}"
+            if isinstance(maximum, int) and converted > maximum:
+                return None, f"{key} 不能大于 {maximum}"
+        return converted, ""
+
+    async def handle_settings_post(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        schema = self._settings_schema()
+        config = self._plugin.config
+        body = await self._body()
+        values = body.get("values")
+        if not isinstance(values, dict):
+            return error_response("values 必须是对象", status_code=400)
+
+        converted: dict[str, Any] = {}
+        for key, value in values.items():
+            if key not in schema:
+                return error_response(f"未知配置项：{key}", status_code=400)
+            result, problem = self._validate_settings_value(key, value, schema[key])
+            if problem:
+                return error_response(problem, status_code=400)
+            converted[key] = result
+
+        async with self._write_lock:
+            failed = await self._write_config(config, converted, "积分中心设置")
+            if failed is not None:
+                return failed
+        # 让签到奖励、上限、预留时长立即生效
+        self._plugin._sync_api_config()
+        return json_response(
+            {
+                "saved": True,
+                "needs_reload": False,
+                "saved_keys": sorted(converted),
+                "message": "设置已保存并生效。",
             }
         )
 
@@ -630,12 +840,16 @@ class PanelAPI:
 
         async with self._write_lock:
             try:
+                ledger_kwargs = {
+                    "reason": "panel_adjust",
+                    "actor": f"webui:{self._username() or 'unknown'}",
+                }
                 if action == "add":
-                    change = await api.add_points(key, amount)
+                    change = await api.add_points(key, amount, **ledger_kwargs)
                 elif action == "reduce":
-                    change = await api.reduce_points(key, amount)
+                    change = await api.reduce_points(key, amount, **ledger_kwargs)
                 else:
-                    change = await api.set_points(key, amount)
+                    change = await api.set_points(key, amount, **ledger_kwargs)
             except PointsAPIError as exc:
                 return error_response(str(exc), status_code=400)
 
@@ -670,70 +884,109 @@ class PanelAPI:
         )
 
     # ------------------------------------------------------------------
-    # 回声洞管理（运行时可选能力，经版本握手后代理）
+    # 积分流水
+    # ------------------------------------------------------------------
+    async def handle_ledger(self) -> Any:
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        try:
+            data = await self._plugin.ledger.list(
+                key=self._query_str("key"),
+                keyword=self._query_str("q"),
+                kind=self._query_str("kind"),
+                page=self._query_int("page", 1),
+                page_size=self._query_int("page_size", 20, maximum=200),
+            )
+        except Exception:
+            logger.exception("积分：面板读取积分流水失败。")
+            return error_response("积分流水暂时无法读取，请稍后重试", status_code=503)
+        data["kinds"] = [
+            {"value": value, "label": label} for value, label in KIND_LABELS.items()
+        ]
+        return json_response(data)
+
+    # ------------------------------------------------------------------
+    # 同作者插件的管理接口（运行时可选能力，经版本握手后代理）
     # ------------------------------------------------------------------
     @staticmethod
-    def _echo_admin_version(meta: Any) -> int | None:
-        """读取插件暴露的回声洞管理接口版本；不受支持时返回 ``None``。"""
+    def _suite_admin_version(meta: Any, spec: SuitePluginSpec) -> int | None:
+        """读取插件暴露的管理接口版本；不受支持时返回 ``None``。"""
         star_cls = _attr(meta, "star_cls", None)
-        admin = getattr(star_cls, "echo_admin_api", None) if star_cls else None
+        admin = getattr(star_cls, spec.attr, None) if star_cls else None
         if admin is None:
             return None
         version = getattr(admin, "ADMIN_API_VERSION", None)
-        return version if version in ECHO_ADMIN_SUPPORTED_VERSIONS else None
+        return version if version in spec.versions else None
 
-    _ECHO_ADMIN_STATUS = {
+    @staticmethod
+    def _echo_admin_version(meta: Any) -> int | None:
+        """读取插件暴露的回声洞管理接口版本；不受支持时返回 ``None``。"""
+        return PanelAPI._suite_admin_version(
+            meta, SUITE_PLUGIN_SPECS[ECHO_PLUGIN_NAME]
+        )
+
+    _SUITE_ADMIN_STATUS = {
         "not_installed": 404,
         "not_managed": 403,
         "inactive": 409,
         "unsupported": 409,
         "not_linked": 409,
     }
+    # 兼容旧名
+    _ECHO_ADMIN_STATUS = _SUITE_ADMIN_STATUS
+
+    async def _resolve_suite_admin(
+        self, plugin_name: str
+    ) -> tuple[Any | None, str, str]:
+        """定位同作者插件的管理接口。返回 ``(admin, reason, message)``。
+
+        依次检查：已安装 → 作者在可管理列表 → 已启用 → 管理接口版本受支持 →
+        已链接到积分中心。
+        """
+        spec = SUITE_PLUGIN_SPECS.get(plugin_name)
+        if spec is None:
+            return None, "not_installed", f"未注册的插件：{plugin_name}"
+        meta = self._find_star(plugin_name)
+        if meta is None:
+            return None, "not_installed", spec.messages["not_installed"]
+        author = str(_attr(meta, "author", "") or "")
+        if author not in self._managed_authors():
+            return None, "not_managed", spec.messages["not_managed"]
+        if _attr(meta, "activated", True) is False:
+            return None, "inactive", spec.messages["inactive"]
+        if self._suite_admin_version(meta, spec) is None:
+            return None, "unsupported", spec.messages["unsupported"]
+        links = await self._plugin.store.read_links()
+        if not (links.get("links") or {}).get(plugin_name, False):
+            return None, "not_linked", spec.messages["not_linked"]
+        star_cls = _attr(meta, "star_cls", None)
+        return getattr(star_cls, spec.attr, None), "ok", ""
 
     async def _resolve_echo_admin(self) -> tuple[Any | None, str, str]:
         """定位回声洞管理接口。返回 ``(admin, reason, message)``。"""
-        meta = self._find_star(ECHO_PLUGIN_NAME)
-        if meta is None:
-            return (
-                None,
-                "not_installed",
-                "未安装回声洞插件（astrbot_plugin_echo_chamber）。",
-            )
-        author = str(_attr(meta, "author", "") or "")
-        if author not in self._managed_authors():
-            return None, "not_managed", "回声洞插件作者不在可管理作者列表内。"
-        if _attr(meta, "activated", True) is False:
-            return None, "inactive", "回声洞插件未启用。"
-        if self._echo_admin_version(meta) is None:
-            return (
-                None,
-                "unsupported",
-                "回声洞插件缺少受支持的管理接口（需要 v2.2.0 及以上），请升级后重试。",
-            )
-        links = await self._plugin.store.read_links()
-        if not (links.get("links") or {}).get(ECHO_PLUGIN_NAME, False):
-            return (
-                None,
-                "not_linked",
-                "回声洞尚未链接到积分中心；链接后即可在这里浏览与审核回声。",
-            )
-        star_cls = _attr(meta, "star_cls", None)
-        return getattr(star_cls, "echo_admin_api", None), "ok", ""
+        return await self._resolve_suite_admin(ECHO_PLUGIN_NAME)
 
-    def _echo_admin_guard(self, reason: str, message: str) -> Any | None:
+    def _suite_guard(self, reason: str, message: str) -> Any | None:
         if reason == "ok":
             return None
         return error_response(
-            message, status_code=self._ECHO_ADMIN_STATUS.get(reason, 400)
+            message, status_code=self._SUITE_ADMIN_STATUS.get(reason, 400)
         )
 
-    @staticmethod
-    def _echo_error(exc: Exception) -> Any:
+    def _echo_admin_guard(self, reason: str, message: str) -> Any | None:
+        return self._suite_guard(reason, message)
+
+    def _suite_error(self, exc: Exception, label: str) -> Any:
+        """把管理接口的业务异常映射为错误响应（约定：``status_code`` 属性）。"""
         status_code = getattr(exc, "status_code", None)
         if isinstance(status_code, int):
             return error_response(str(exc), status_code=status_code)
-        logger.exception("积分：回声洞管理接口执行失败。")
-        return error_response("回声洞管理操作失败，请查看日志", status_code=500)
+        logger.exception("积分：%s管理接口执行失败。", label)
+        return error_response(f"{label}管理操作失败，请查看日志", status_code=500)
+
+    def _echo_error(self, exc: Exception) -> Any:
+        return self._suite_error(exc, "回声洞")
 
     async def handle_echo_status(self) -> Any:
         authed = self._require_auth()

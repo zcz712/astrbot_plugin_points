@@ -13,11 +13,25 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from astrbot.api import logger
+
 try:  # 正常安装时，AstrBot 以 data.plugins.<插件名>.points_api 的方式导入
+    from .ledger import (
+        KIND_ADD,
+        KIND_CHECKIN,
+        KIND_COMMIT,
+        KIND_EXPIRE,
+        KIND_REDUCE,
+        KIND_RELEASE,
+        KIND_RESERVE,
+        KIND_SET,
+    )
     from .points_store import (
         DEFAULT_MAX_POINTS,
         PointsStore,
@@ -41,6 +55,16 @@ except ImportError:  # pragma: no cover - 以顶层模块加载时（单元测�
     from pathlib import Path as _Path
 
     _sys.path.insert(0, str(_Path(__file__).resolve().parent))
+    from ledger import (  # type: ignore[no-redef]
+        KIND_ADD,
+        KIND_CHECKIN,
+        KIND_COMMIT,
+        KIND_EXPIRE,
+        KIND_REDUCE,
+        KIND_RELEASE,
+        KIND_RESERVE,
+        KIND_SET,
+    )
     from points_store import (  # type: ignore[no-redef]
         DEFAULT_MAX_POINTS,
         PointsStore,
@@ -136,6 +160,7 @@ class PointsAPI:
         default_ttl: int = DEFAULT_RESERVATION_TTL,
         checkin_points: int = 10,
         default_platform: str | None = None,
+        ledger: Any = None,
         today: Any = None,
         now: Any = None,
     ) -> None:
@@ -148,6 +173,8 @@ class PointsAPI:
             checkin_points: 每日签到奖励，供 ``checkin()`` 使用。
             default_platform: 调用方未显式指定 ``platform`` 时使用的默认
                 平台前缀（应为 QQ 适配器实例的 ID）；缺省为 ``aiocqhttp``。
+            ledger: 可选的积分流水仓库（``ledger.Ledger``），需要提供
+                ``record(entries)``；缺省不记录流水。
             today: 返回「今天」日期字符串的函数（默认按 ``now`` 推导）。
             now: 返回当前时间的函数，应返回带时区的 ``datetime``；便于测试。
         """
@@ -158,6 +185,9 @@ class PointsAPI:
         self._default_platform = (
             str(default_platform or "").strip() or DEFAULT_PLATFORM
         )
+        self._ledger = ledger
+        # 事务内暂记的流水；事务成功后才写入流水仓库
+        self._pending: list[dict[str, Any]] = []
         self._today = today
         self._now = now
 
@@ -169,6 +199,11 @@ class PointsAPI:
     def default_platform(self) -> str:
         """未显式指定平台时使用的默认平台前缀。"""
         return self._default_platform
+
+    @property
+    def ledger(self) -> Any:
+        """积分流水仓库；未接入时为 ``None``。"""
+        return self._ledger
 
     def update_limits(
         self,
@@ -310,6 +345,14 @@ class PointsAPI:
             record["status"] = STATUS_EXPIRED
             record["expired_at"] = self._iso(now)
             expired.append(str(reservation_id))
+            self._note(
+                KIND_EXPIRE,
+                user_key,
+                user if isinstance(user, dict) else {},
+                reserved_delta=-amount,
+                reason=str(record.get("reason") or ""),
+                ref=str(reservation_id),
+            )
         return expired
 
     @staticmethod
@@ -320,6 +363,69 @@ class PointsAPI:
             from points_store import _trim_reservations
 
         _trim_reservations(data)
+
+    # ------------------------------------------------------------------
+    # 积分流水
+    # ------------------------------------------------------------------
+    def _note(
+        self,
+        kind: str,
+        key: str,
+        user: dict[str, Any],
+        *,
+        delta: int = 0,
+        reserved_delta: int = 0,
+        reason: str = "",
+        actor: str = "",
+        ref: str = "",
+    ) -> None:
+        """暂记一条流水；事务成功后由 :meth:`_flush_ledger` 写入流水仓库。"""
+        points = max(0, coerce_int(user.get("points")))
+        reserved = min(max(0, coerce_int(user.get("reserved"))), points)
+        self._pending.append(
+            {
+                "user_key": str(key),
+                "kind": kind,
+                "delta": int(delta),
+                "reserved_delta": int(reserved_delta),
+                "points_after": points,
+                "available_after": points - reserved,
+                "reason": str(reason or ""),
+                "actor": str(actor or ""),
+                "ref": str(ref or ""),
+            }
+        )
+
+    async def _flush_ledger(self, entries: list[dict[str, Any]]) -> None:
+        """把暂记的流水写入仓库；失败只记日志，不影响已完成的积分操作。"""
+        if not entries or self._ledger is None:
+            return
+        try:
+            created_at = self._iso(self._now_datetime())
+            for entry in entries:
+                entry["created_at"] = created_at
+            await self._ledger.record(entries)
+        except Exception:
+            logger.exception("积分：写入积分流水失败。")
+
+    async def _note_now(self, *args: Any, **kwargs: Any) -> None:
+        """记一条流水并立即写入（用于事务成功之后的记录）。"""
+        self._note(*args, **kwargs)
+        pending, self._pending = self._pending, []
+        await self._flush_ledger(pending)
+
+    @asynccontextmanager
+    async def _tx(self) -> AsyncIterator[dict[str, Any]]:
+        """带流水的读改写事务：事务放弃时丢弃暂记的流水，成功后才写入。"""
+        outer, self._pending = self._pending, []
+        try:
+            async with self._store.transaction() as data:
+                yield data
+        except BaseException:
+            self._pending = outer
+            raise
+        pending, self._pending = self._pending, outer
+        await self._flush_ledger(pending)
 
     # ------------------------------------------------------------------
     # 查询
@@ -458,7 +564,7 @@ class PointsAPI:
     async def get_reservation(self, reservation_id: str) -> Reservation | None:
         """读取一条预留；顺带惰性回收已过期的 held 预留。"""
         request_id = self._validate_request_id(reservation_id)
-        async with self._store.transaction() as data:
+        async with self._tx() as data:
             self._expire_locked(data, self._now_datetime())
             record = self._reservations(data).get(request_id)
             if not isinstance(record, dict):
@@ -477,31 +583,61 @@ class PointsAPI:
     # 修改
     # ------------------------------------------------------------------
     async def add_points(
-        self, user_id: str | int, amount: int, platform: str | None = None
+        self,
+        user_id: str | int,
+        amount: int,
+        platform: str | None = None,
+        *,
+        reason: str = "",
+        actor: str = "",
     ) -> PointsChange:
-        """增加积分（超过上限时截断）。"""
+        """增加积分（超过上限时截断）。
+
+        ``reason`` / ``actor`` 会写进积分流水（如 ``"panel_adjust"`` / 操作人）。
+        """
         key = self.resolve_key(user_id, platform)
         value = self._validate_amount(amount)
-        return await self._apply(key, value, "add")
+        return await self._apply(key, value, "add", reason=reason, actor=actor)
 
     async def reduce_points(
-        self, user_id: str | int, amount: int, platform: str | None = None
+        self,
+        user_id: str | int,
+        amount: int,
+        platform: str | None = None,
+        *,
+        reason: str = "",
+        actor: str = "",
     ) -> PointsChange:
         """减少积分（只能扣可用部分，不会破坏冻结金额）。"""
         key = self.resolve_key(user_id, platform)
         value = self._validate_amount(amount)
-        return await self._apply(key, value, "reduce")
+        return await self._apply(key, value, "reduce", reason=reason, actor=actor)
 
     async def set_points(
-        self, user_id: str | int, amount: int, platform: str | None = None
+        self,
+        user_id: str | int,
+        amount: int,
+        platform: str | None = None,
+        *,
+        reason: str = "",
+        actor: str = "",
     ) -> PointsChange:
         """把总积分设置为指定值；不能低于冻结积分。"""
         key = self.resolve_key(user_id, platform)
         value = self._validate_amount(amount)
-        return await self._apply(key, value, "set")
+        return await self._apply(key, value, "set", reason=reason, actor=actor)
 
-    async def _apply(self, key: str, amount: int, action: str) -> PointsChange:
-        async with self._store.transaction() as data:
+    async def _apply(
+        self,
+        key: str,
+        amount: int,
+        action: str,
+        *,
+        reason: str = "",
+        actor: str = "",
+    ) -> PointsChange:
+        kind = {"add": KIND_ADD, "reduce": KIND_REDUCE, "set": KIND_SET}[action]
+        async with self._tx() as data:
             self._expire_locked(data, self._now_datetime())
             user = user_record(data, key)
             before = int(user["points"])
@@ -525,6 +661,9 @@ class PointsAPI:
 
         if error is not None:
             raise error
+        await self._note_now(
+            kind, key, user, delta=after - before, reason=reason, actor=actor
+        )
         return PointsChange(
             key=key,
             action=action,
@@ -537,7 +676,11 @@ class PointsAPI:
     # 签到
     # ------------------------------------------------------------------
     async def checkin(
-        self, user_id: str | int, platform: str | None = None
+        self,
+        user_id: str | int,
+        platform: str | None = None,
+        *,
+        actor: str = "",
     ) -> CheckinResult:
         """执行一次签到；同一天重复调用不会重复加分。"""
         key = self.resolve_key(user_id, platform)
@@ -546,7 +689,7 @@ class PointsAPI:
             datetime.fromisoformat(today).date() - timedelta(days=1)
         ).isoformat()
 
-        async with self._store.transaction() as data:
+        async with self._tx() as data:
             self._expire_locked(data, self._now_datetime())
             user = user_record(data, key)
             before = int(user["points"])
@@ -568,6 +711,10 @@ class PointsAPI:
             total_checkin = int(user["total_checkin"])
             self._trim_locked(data)
 
+        if awarded:
+            await self._note_now(
+                KIND_CHECKIN, key, user, delta=awarded, actor=actor
+            )
         return CheckinResult(
             key=key,
             awarded=awarded,
@@ -604,7 +751,7 @@ class PointsAPI:
         )
         now = self._now_datetime()
 
-        async with self._store.transaction() as data:
+        async with self._tx() as data:
             self._expire_locked(data, now)
             reservations = self._reservations(data)
             existing = reservations.get(request)
@@ -638,6 +785,14 @@ class PointsAPI:
 
         if error is not None:
             raise error
+        await self._note_now(
+            KIND_RESERVE,
+            key,
+            user,
+            reserved_delta=value,
+            reason=str(reason or ""),
+            ref=request,
+        )
         return reservation
 
     async def commit_reservation(self, reservation_id: str) -> PointsChange:
@@ -648,7 +803,7 @@ class PointsAPI:
         """
         request = self._validate_request_id(reservation_id)
         now = self._now_datetime()
-        async with self._store.transaction() as data:
+        async with self._tx() as data:
             self._expire_locked(data, now)
             record = self._reservations(data).get(request)
             if not isinstance(record, dict):
@@ -686,6 +841,15 @@ class PointsAPI:
 
         if error is not None:
             raise error
+        await self._note_now(
+            KIND_COMMIT,
+            key,
+            user,
+            delta=-amount,
+            reserved_delta=-amount,
+            reason=str(record.get("reason") or ""),
+            ref=request,
+        )
         return PointsChange(
             key=key,
             action="commit",
@@ -703,7 +867,7 @@ class PointsAPI:
         """
         request = self._validate_request_id(reservation_id)
         now = self._now_datetime()
-        async with self._store.transaction() as data:
+        async with self._tx() as data:
             self._expire_locked(data, now)
             record = self._reservations(data).get(request)
             if not isinstance(record, dict):
@@ -737,6 +901,14 @@ class PointsAPI:
 
         if error is not None:
             raise error
+        await self._note_now(
+            KIND_RELEASE,
+            key,
+            user,
+            reserved_delta=-amount,
+            reason=str(reason or ""),
+            ref=request,
+        )
         return PointsChange(
             key=key,
             action="release",
@@ -748,7 +920,7 @@ class PointsAPI:
     async def cleanup_expired(self) -> list[str]:
         """立即回收所有过期预留，返回被回收的预留 ID 列表。"""
         now = self._now_datetime()
-        async with self._store.transaction() as data:
+        async with self._tx() as data:
             expired = self._expire_locked(data, now)
             if expired:
                 self._trim_locked(data)

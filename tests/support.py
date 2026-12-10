@@ -135,6 +135,33 @@ class FakeEvent:
         return FakeResult(text)
 
 
+class FakeRequest:
+    """面板接口用的最小请求对象（登录用户名、查询参数、JSON 体、上传文件）。"""
+
+    def __init__(self, username: str | None = None) -> None:
+        self.username = username
+        self.body: dict | None = {}
+        self.query: dict = {}
+        self.files: dict = {}
+
+    async def json(self, default=None):
+        return self.body if self.body is not None else default
+
+    async def files(self):
+        return dict(self.files)
+
+
+class FakeUpload:
+    """上传文件的最小替身：文件名 + 字节内容。"""
+
+    def __init__(self, filename: str, data: bytes) -> None:
+        self.filename = filename
+        self.data = data
+
+    async def read(self, length: int = -1) -> bytes:
+        return self.data
+
+
 class FakeStarMeta:
     def __init__(
         self,

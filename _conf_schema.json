@@ -36,6 +36,27 @@
       "step": 10
     }
   },
+  "ledger_keep_days": {
+    "type": "int",
+    "description": "积分流水保留天数",
+    "hint": "超过天数的流水每天自动清理一次。签到、投稿、抽卡等变动都会记入流水。",
+    "default": 90,
+    "slider": {
+      "min": 1,
+      "max": 365,
+      "step": 1
+    }
+  },
+  "ledger_keep_per_user": {
+    "type": "int",
+    "description": "每个用户最多保留的流水条数",
+    "default": 500,
+    "slider": {
+      "min": 10,
+      "max": 5000,
+      "step": 10
+    }
+  },
   "managed_authors": {
     "type": "list",
     "description": "面板允许检测/链接的插件作者",

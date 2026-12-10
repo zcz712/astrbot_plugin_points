@@ -6,13 +6,15 @@
 
 - ``/签到`` 每日领取积分（同一自然日仅一次）；
 - ``/积分`` 查询总积分、可用积分、冻结积分与签到状态；
+- ``/积分明细`` 查看自己的积分流水；
 - ``/积分增加|减少|设置`` 管理员调整积分（受冻结预留保护）；
 - 对外暴露 ``points_api``（``PointsAPI``，API_VERSION = 2），供其他插件调用；
 - 提供「积分中心」独立插件页面：插件链接、配置编辑、预留维护。
 
 积分数据放在 ``data/plugin_data/astrbot_plugin_points/points.json``，链接状态放在
-同目录的 ``links.json``。首次启动时会从旧版回声洞插件的 ``echo_cave.json``
-只读迁移 ``users``，旧文件保持不变（归档由回声洞插件在两边都就绪后执行）。
+同目录的 ``links.json``，积分流水放在同目录的 ``ledger.db``（SQLite）。首次启动时
+会从旧版回声洞插件的 ``echo_cave.json`` 只读迁移 ``users``，旧文件保持不变
+（归档由回声洞插件在两边都就绪后执行）。
 """
 
 from __future__ import annotations
@@ -30,6 +32,12 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star
 
 try:  # 正常安装时，AstrBot 以 data.plugins.<插件名>.main 的方式导入
+    from .ledger import (
+        DEFAULT_KEEP_DAYS,
+        DEFAULT_KEEP_PER_USER,
+        Ledger,
+        reason_label,
+    )
     from .panel import PanelAPI
     from .points_api import (
         DEFAULT_RESERVATION_TTL,
@@ -51,6 +59,12 @@ except ImportError:  # pragma: no cover - 以顶层模块加载时（例如单�
     import sys as _sys
 
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from ledger import (  # type: ignore[no-redef]
+        DEFAULT_KEEP_DAYS,
+        DEFAULT_KEEP_PER_USER,
+        Ledger,
+        reason_label,
+    )
     from panel import PanelAPI  # type: ignore[no-redef]
     from points_api import (  # type: ignore[no-redef]
         DEFAULT_RESERVATION_TTL,
@@ -98,6 +112,8 @@ class PointsPlugin(Star):
         self._data_dir = _resolve_data_dir()
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._store = PointsStore(self._data_dir / "points.json")
+        self._ledger = Ledger(self._data_dir / "ledger.db")
+        self._ledger_pruned_day = ""
         self.points_api = PointsAPI(
             self._store,
             max_points=self._cfg_int("max_points", DEFAULT_MAX_POINTS),
@@ -106,6 +122,7 @@ class PointsPlugin(Star):
             ),
             checkin_points=self._cfg_int("checkin_points", 10),
             default_platform=self._default_qq_platform(),
+            ledger=self._ledger,
             today=self._today,
             now=self._now,
         )
@@ -120,6 +137,11 @@ class PointsPlugin(Star):
     def store(self) -> PointsStore:
         """数据仓库（供面板与测试访问）。"""
         return self._store
+
+    @property
+    def ledger(self) -> Ledger:
+        """积分流水仓库（供面板访问）。"""
+        return self._ledger
 
     async def initialize(self) -> None:
         """迁移旧数据、同步配置并启动预留过期回收任务。"""
@@ -152,17 +174,34 @@ class PointsPlugin(Star):
         logger.info("积分插件已卸载。")
 
     async def _expiry_loop(self) -> None:
-        """每 60 秒回收一次过期预留。"""
+        """每 60 秒回收一次过期预留，每天清理一次过期流水。"""
         while True:
             try:
                 await asyncio.sleep(60)
                 expired = await self.points_api.cleanup_expired()
                 if expired:
                     logger.info("积分：已回收 %s 条过期预留。", len(expired))
+                await self._prune_ledger_daily()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 logger.exception("积分：回收过期预留失败，稍后重试。")
+
+    async def _prune_ledger_daily(self, *, force: bool = False) -> int:
+        """按配置清理流水，同一天只执行一次；返回删除条数。"""
+        today = self._today()
+        if not force and self._ledger_pruned_day == today:
+            return 0
+        self._ledger_pruned_day = today
+        removed = await self._ledger.prune(
+            keep_days=self._cfg_int("ledger_keep_days", DEFAULT_KEEP_DAYS, minimum=1),
+            keep_per_user=self._cfg_int(
+                "ledger_keep_per_user", DEFAULT_KEEP_PER_USER, minimum=10
+            ),
+        )
+        if removed:
+            logger.info("积分：已清理 %s 条过期流水。", removed)
+        return removed
 
     # ------------------------------------------------------------------
     # 配置读取
@@ -380,6 +419,16 @@ class PointsPlugin(Star):
             return f"用户 {uid}"
         return f"用户 {uid}（{platform}）"
 
+    def resolve_target_key(
+        self, event: AstrMessageEvent, token: str
+    ) -> str | None:
+        """把指令里的目标片段（QQ 号 / @昵称(QQ号) / CQ 码 / At 组件）解析为用户键。
+
+        公开给同作者的其他插件（如收藏集抽卡的转赠）复用；无法识别时返回
+        ``None``，不会凭空造出伪用户。
+        """
+        return self._resolve_target_key(event, token)
+
     # ------------------------------------------------------------------
     # 签到
     # ------------------------------------------------------------------
@@ -388,7 +437,9 @@ class PointsPlugin(Star):
         """每日签到，领取积分。"""
         self._sync_api_config()
         try:
-            result = await self.points_api.checkin(self._user_key(event))
+            result = await self.points_api.checkin(
+                self._user_key(event), actor=self._user_key(event)
+            )
         except OSError:
             logger.exception("积分：签到时读取数据文件失败。")
             yield event.plain_result("积分数据暂时无法读取，请稍后再试。")
@@ -443,6 +494,58 @@ class PointsPlugin(Star):
                 f"发送「{self._command_prefix()}签到」领取 "
                 f"{self._checkin_points()} 积分。"
             )
+        yield event.plain_result("\n".join(lines))
+
+    LEDGER_PAGE_SIZE = 10
+
+    @filter.command("积分明细", alias={"积分流水", "我的明细"})
+    async def cmd_ledger(self, event: AstrMessageEvent):
+        """查看自己的积分流水（最近收支记录）。"""
+        payload = self._payload(event, ("积分明细", "积分流水", "我的明细"))
+        tokens = payload.split()
+        page = 1
+        for token in tokens:
+            if token.isdigit() and int(token) > 0:
+                page = int(token)
+                break
+        try:
+            data = await self._ledger.list(
+                key=self._user_key(event), page=page, page_size=self.LEDGER_PAGE_SIZE
+            )
+        except Exception:
+            logger.exception("积分：读取积分流水失败。")
+            yield event.plain_result("积分流水暂时无法读取，请稍后再试。")
+            return
+        if not data["items"]:
+            yield event.plain_result(
+                "还没有积分流水～\n签到、投稿、抽卡等变动都会记录在这里。"
+            )
+            return
+
+        lines = [
+            f"🧾 我的积分流水（共 {data['total']} 条，"
+            f"第 {data['page']}/{data['total_pages']} 页）"
+        ]
+        for entry in data["items"]:
+            moment = entry["created_at"] or ""
+            # ISO 时间去掉年份与秒：12-09 14:20
+            when = moment[5:16].replace("T", " ")
+            change = entry["delta"]
+            frozen = entry["reserved_delta"]
+            if change:
+                amount_text = f"{change:+d}"
+            elif frozen:
+                amount_text = f"冻结 {frozen:+d}"
+            else:
+                amount_text = "无变化"
+            why = reason_label(entry.get("reason"))
+            why_text = f"（{why}）" if why else ""
+            lines.append(
+                f"{when} {entry['kind_label']}{why_text} {amount_text} "
+                f"→ 积分 {entry['points_after']}（可用 {entry['available_after']}）"
+            )
+        if data["total_pages"] > 1:
+            lines.append(f"翻页：{self._command_prefix()}积分明细 页码")
         yield event.plain_result("\n".join(lines))
 
     # ------------------------------------------------------------------
@@ -501,11 +604,26 @@ class PointsPlugin(Star):
 
         try:
             if mode == "add":
-                change = await self.points_api.add_points(target_key, amount)
+                change = await self.points_api.add_points(
+                    target_key,
+                    amount,
+                    reason="admin_command",
+                    actor=self._user_key(event),
+                )
             elif mode == "reduce":
-                change = await self.points_api.reduce_points(target_key, amount)
+                change = await self.points_api.reduce_points(
+                    target_key,
+                    amount,
+                    reason="admin_command",
+                    actor=self._user_key(event),
+                )
             else:
-                change = await self.points_api.set_points(target_key, amount)
+                change = await self.points_api.set_points(
+                    target_key,
+                    amount,
+                    reason="admin_command",
+                    actor=self._user_key(event),
+                )
         except PointsAPIError as exc:
             return f"调整积分失败：{exc}"
         except OSError:
@@ -610,6 +728,24 @@ class PointsPlugin(Star):
                 "调整用户积分",
             ),
             (
+                f"/{PLUGIN_NAME}/ledger",
+                self.panel.handle_ledger,
+                ["GET"],
+                "积分流水",
+            ),
+            (
+                f"/{PLUGIN_NAME}/settings",
+                self.panel.handle_settings_get,
+                ["GET"],
+                "积分中心自身设置",
+            ),
+            (
+                f"/{PLUGIN_NAME}/settings",
+                self.panel.handle_settings_post,
+                ["POST"],
+                "保存积分中心自身设置",
+            ),
+            (
                 f"/{PLUGIN_NAME}/echo/status",
                 self.panel.handle_echo_status,
                 ["GET"],
@@ -644,6 +780,133 @@ class PointsPlugin(Star):
                 self.panel.handle_echo_delete,
                 ["POST"],
                 "删除回声",
+            ),
+            # ---- 收藏集抽卡管理（代理 gacha_admin_api） ----
+            (
+                f"/{PLUGIN_NAME}/gacha/status",
+                self.panel.handle_gacha_status,
+                ["GET"],
+                "收藏集抽卡管理状态",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools",
+                self.panel.handle_gacha_pools_get,
+                ["GET"],
+                "卡池列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools",
+                self.panel.handle_gacha_pools_post,
+                ["POST"],
+                "新建卡池",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>",
+                self.panel.handle_gacha_pool_post,
+                ["POST"],
+                "编辑卡池",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>/delete",
+                self.panel.handle_gacha_pool_delete,
+                ["POST"],
+                "删除卡池",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>/rarities",
+                self.panel.handle_gacha_rarities_get,
+                ["GET"],
+                "稀有度列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>/rarities",
+                self.panel.handle_gacha_rarities_post,
+                ["POST"],
+                "整体替换稀有度",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>/items",
+                self.panel.handle_gacha_items_get,
+                ["GET"],
+                "藏品列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>/items",
+                self.panel.handle_gacha_items_post,
+                ["POST"],
+                "新建藏品",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/pools/<pool_id>/upload",
+                self.panel.handle_gacha_upload,
+                ["POST"],
+                "上传藏品图片",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/items/<item_id>",
+                self.panel.handle_gacha_item_post,
+                ["POST"],
+                "编辑藏品",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/items/<item_id>/delete",
+                self.panel.handle_gacha_item_delete,
+                ["POST"],
+                "删除藏品",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/items/<item_id>/image",
+                self.panel.handle_gacha_item_image,
+                ["GET"],
+                "藏品图片",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/packs",
+                self.panel.handle_gacha_packs_get,
+                ["GET"],
+                "待导入目录列表",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/import",
+                self.panel.handle_gacha_import_post,
+                ["POST"],
+                "导入待导入目录",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/users",
+                self.panel.handle_gacha_users_get,
+                ["GET"],
+                "抽卡用户搜索",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/user",
+                self.panel.handle_gacha_user_get,
+                ["GET"],
+                "抽卡用户详情",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/user/grant",
+                self.panel.handle_gacha_user_grant,
+                ["POST"],
+                "发放藏品",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/user/revoke",
+                self.panel.handle_gacha_user_revoke,
+                ["POST"],
+                "回收藏品",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/user/block",
+                self.panel.handle_gacha_user_block,
+                ["POST"],
+                "禁抽开关",
+            ),
+            (
+                f"/{PLUGIN_NAME}/gacha/user/clear",
+                self.panel.handle_gacha_user_clear,
+                ["POST"],
+                "清空藏品",
             ),
         )
         for route, handler, methods, desc in routes:

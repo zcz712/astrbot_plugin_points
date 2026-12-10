@@ -782,3 +782,60 @@ tbody tr:last-child td {
   align-items: center;
   gap: 10px;
 }
+
+/* ---- 收藏集抽卡 ---- */
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.gacha-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 12px;
+}
+
+.gacha-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface, transparent);
+}
+
+.gacha-card.is-disabled {
+  opacity: 0.55;
+}
+
+.gacha-thumb {
+  height: 110px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding: 6px;
+  overflow: hidden;
+  background: var(--surface, rgba(127, 127, 127, 0.08));
+}
+
+.gacha-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.gacha-thumb .badge {
+  margin-left: auto;
+}
+
+.gacha-card-body strong {
+  display: block;
+  margin-bottom: 2px;
+}

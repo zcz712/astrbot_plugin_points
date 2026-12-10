@@ -14,6 +14,8 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -25,6 +27,7 @@ logging.getLogger("astrbot-test").setLevel(logging.CRITICAL)
 import support  # noqa: E402
 
 main = support.load_main()
+import panel as panel_module  # noqa: E402
 
 DEFAULT_CONFIG = {
     "checkin_points": 10,
@@ -33,6 +36,7 @@ DEFAULT_CONFIG = {
     "reservation_ttl_seconds": 600,
     "managed_authors": ["zcz712"],
 }
+FAKE_SUITE_PLUGIN = "astrbot_plugin_x"
 
 
 class FakeRequest:
@@ -501,6 +505,167 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.data["profile"]["key"], "aiocqhttp:10003")
 
     # ------------------------------------------------------------------
+    # 积分中心自身设置
+    # ------------------------------------------------------------------
+    async def test_settings_require_login(self):
+        self.request.username = None
+        self.assertEqual((await self.panel.handle_settings_get()).status_code, 401)
+        self.assertEqual((await self.panel.handle_settings_post()).status_code, 401)
+        self.request.username = "admin"
+
+    async def test_settings_get_only_exposes_economy_keys(self):
+        data = (await self.panel.handle_settings_get()).data
+        self.assertEqual(
+            sorted(data["schema"]),
+            [
+                "checkin_points",
+                "max_points",
+                "reservation_ttl_seconds",
+                "timezone",
+            ],
+        )
+        self.assertNotIn("managed_authors", data["schema"])
+        self.assertEqual(data["values"]["checkin_points"], 10)
+        self.assertFalse(data["readonly"])
+
+    async def test_settings_save_applies_immediately(self):
+        self.request.body = {
+            "values": {"checkin_points": 25, "timezone": "Asia/Shanghai"}
+        }
+        response = await self.panel.handle_settings_post()
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(self.plugin.config["checkin_points"], 25)
+        self.assertEqual(self.plugin.points_api._checkin_points, 25)
+        # 写回了配置文件（桩的 save_config_async 记录快照）
+        self.assertEqual(self.plugin.config.saved["checkin_points"], 25)
+
+    async def test_settings_save_validates_values(self):
+        cases = [
+            ({"checkin_points": "abc"}, "必须是整数"),
+            ({"checkin_points": -1}, "不能小于"),
+            ({"max_points": 99_999_999}, "不能大于"),
+            ({"timezone": "Mars Olympus"}, "格式不正确"),
+            ({"managed_authors": ["evil"]}, "未知配置项"),
+        ]
+        # 只有本机时区数据库可用时，才能校验时区名是否存在
+        try:
+            ZoneInfo("UTC")
+            has_tzdata = True
+        except Exception:
+            has_tzdata = False
+        if has_tzdata:
+            cases.append(({"timezone": "Mars/Olympus"}, "无法解析"))
+        for values, fragment in cases:
+            self.request.body = {"values": values}
+            response = await self.panel.handle_settings_post()
+            self.assertEqual(response.status_code, 400, values)
+            self.assertIn(fragment, response.data["error"])
+        self.request.body = {"values": "nope"}
+        self.assertEqual((await self.panel.handle_settings_post()).status_code, 400)
+        self.assertEqual(self.plugin.config["checkin_points"], 10)
+
+    async def test_settings_save_failure_rolls_back(self):
+        original = self.plugin.config.save_config_async
+
+        async def broken(values=None):
+            raise RuntimeError("disk full")
+
+        self.plugin.config.save_config_async = broken
+        self.request.body = {"values": {"checkin_points": 77}}
+        response = await self.panel.handle_settings_post()
+        self.assertEqual(response.status_code, 500)
+        self.plugin.config.save_config_async = original
+        # 内存值已回滚，运行参数也保持旧值
+        self.assertEqual(self.plugin.config["checkin_points"], 10)
+        self.assertEqual(self.plugin.points_api._checkin_points, 10)
+
+    # ------------------------------------------------------------------
+    # 同作者插件管理接口的通用解析
+    # ------------------------------------------------------------------
+    async def test_suite_resolver_maps_reasons(self):
+        """用一份临时约定验证通用解析：五种不可用原因与成功路径。"""
+        spec = panel_module.SuitePluginSpec(
+            label="测试插件",
+            attr="echo_admin_api",
+            versions=(1,),
+            messages={
+                "not_installed": "未安装测试插件。",
+                "not_managed": "不在可管理作者列表内。",
+                "inactive": "测试插件未启用。",
+                "unsupported": "缺少受支持的管理接口。",
+                "not_linked": "尚未链接。",
+            },
+        )
+        original_stars = self.context.stars
+        panel_module.SUITE_PLUGIN_SPECS[FAKE_SUITE_PLUGIN] = spec
+        try:
+
+            async def assert_resolves(expected_reason: str, status_code: int):
+                admin, reason, message = await self.panel._resolve_suite_admin(
+                    FAKE_SUITE_PLUGIN
+                )
+                self.assertEqual(reason, expected_reason, message)
+                guard = self.panel._suite_guard(reason, message)
+                if expected_reason == "ok":
+                    self.assertIsNone(guard)
+                else:
+                    self.assertEqual(guard.status_code, status_code)
+                return admin
+
+            def make_meta():
+                meta = support.make_echo_star(self.echo_admin_fake)
+                meta.name = FAKE_SUITE_PLUGIN
+                return meta
+
+            self.context.stars = []
+            await assert_resolves("not_installed", 404)
+
+            meta = make_meta()
+            meta.author = "someone"
+            self.context.stars = [meta]
+            await assert_resolves("not_managed", 403)
+
+            meta = make_meta()
+            meta.activated = False
+            self.context.stars = [meta]
+            await assert_resolves("inactive", 409)
+
+            meta = make_meta()
+            meta.star_cls = SimpleNamespace(
+                echo_admin_api=SimpleNamespace(ADMIN_API_VERSION=99)
+            )
+            self.context.stars = [meta]
+            await assert_resolves("unsupported", 409)
+
+            self.context.stars = [make_meta()]
+            await assert_resolves("not_linked", 409)
+
+            async with self.plugin.store.links_transaction() as links:
+                links.setdefault("links", {})[FAKE_SUITE_PLUGIN] = True
+            admin = await assert_resolves("ok", 200)
+            self.assertIs(admin, self.echo_admin_fake)
+        finally:
+            panel_module.SUITE_PLUGIN_SPECS.pop(FAKE_SUITE_PLUGIN, None)
+            self.context.stars = original_stars
+
+    async def test_unregistered_suite_plugin_is_not_installed(self):
+        admin, reason, message = await self.panel._resolve_suite_admin(
+            "astrbot_plugin_nope"
+        )
+        self.assertIsNone(admin)
+        self.assertEqual(reason, "not_installed")
+
+    def test_suite_error_maps_status_code(self):
+        class Boom(ValueError):
+            status_code = 409
+
+        response = self.panel._suite_error(Boom("x"), "测试")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("x", response.data["error"])
+        response = self.panel._suite_error(RuntimeError("y"), "测试")
+        self.assertEqual(response.status_code, 500)
+
+    # ------------------------------------------------------------------
     # 回声洞管理代理
     # ------------------------------------------------------------------
     async def _link_chamber(self):
@@ -649,15 +814,21 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
     # ------------------------------------------------------------------
     # 页面资源
     # ------------------------------------------------------------------
+    @staticmethod
+    def _panel_scripts() -> str:
+        """面板全部 JS 模块的拼接文本，静态断言不依赖拆分方式。"""
+        panel_dir = support.PLUGIN_DIR / "views" / "points-panel"
+        return "\n".join(
+            path.read_text(encoding="utf-8") for path in sorted(panel_dir.glob("*.js"))
+        )
+
     async def test_panel_page_uses_module_script_and_waits_for_bridge(self):
         """AstrBot 把 Bridge SDK 注入到 </body> 前，普通脚本会先于 SDK 执行。"""
         html = (
             support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
         ).read_text(encoding="utf-8")
         self.assertIn('type="module"', html)
-        script = (
-            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
-        ).read_text(encoding="utf-8")
+        script = self._panel_scripts()
         self.assertIn("AstrBotPluginView", script)
         self.assertIn("waitForBridge", script)
 
@@ -670,18 +841,14 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("总积分", html)
         self.assertIn('id="panel-users"', html)
         self.assertIn('id="panel-echo"', html)
-        script = (
-            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
-        ).read_text(encoding="utf-8")
+        script = self._panel_scripts()
         self.assertIn("users/adjust", script)
         self.assertIn("echo/status", script)
         self.assertIn("echo/create", script)
 
     async def test_panel_page_never_uses_blocked_browser_dialogs(self):
         """插件页 iframe 的 sandbox 会拦截 window.confirm/alert，必须用页面内弹窗。"""
-        script = (
-            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
-        ).read_text(encoding="utf-8")
+        script = self._panel_scripts()
         html = (
             support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
         ).read_text(encoding="utf-8")
@@ -691,16 +858,384 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="dialog-confirm"', html)
         self.assertIn("confirmDialog", script)
 
+    async def test_panel_page_has_ledger_tab_and_settings_entry(self):
+        """积分流水标签与「积分中心设置」入口必须存在，设置提交走 settings。"""
+        html = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn('data-tab="ledger"', html)
+        self.assertIn('id="panel-ledger"', html)
+        self.assertIn('id="ledger-table-body"', html)
+        script = self._panel_scripts()
+        self.assertIn('apiGet("ledger"', script)
+        self.assertIn("loadSettings", script)
+        self.assertIn("data-settings-entry", script)
+        self.assertIn('? "settings"', script)
+
     async def test_panel_page_targets_full_user_key(self):
         """行操作按钮必须携带完整用户键，避免落错平台前缀。"""
-        script = (
-            support.PLUGIN_DIR / "views" / "points-panel" / "app.js"
-        ).read_text(encoding="utf-8")
-        self.assertIn("data-user-add=", script)
-        self.assertIn("escapeHtml(\n              user.key\n            )", script)
-        stale_button = 'data-user-add="${escapeHtml(\n              user.user_id'
-        self.assertNotIn(stale_button, script)
+        script = self._panel_scripts()
+        self.assertIn('data-user-add="${escapeHtml(', script)
+        self.assertIn("user.key", script)
+        compact = " ".join(script.split())
+        self.assertIn('data-user-add="${escapeHtml( user.key )}', compact)
+        self.assertNotIn('data-user-add="${escapeHtml( user.user_id', compact)
         self.assertIn("default_platform", script)
+
+    async def test_panel_page_has_gacha_tab(self):
+        """收藏集抽卡标签与 gacha.js 模块引用必须存在。"""
+        html = (
+            support.PLUGIN_DIR / "views" / "points-panel" / "index.html"
+        ).read_text(encoding="utf-8")
+        self.assertIn('data-tab="gacha"', html)
+        self.assertIn('id="panel-gacha"', html)
+        script = self._panel_scripts()
+        self.assertIn('apiGet("gacha/status"', script)
+        self.assertIn('apiGet("gacha/pools"', script)
+        self.assertIn("upload(", script)
+
+
+class FakeStatusError(ValueError):
+    """带 status_code 的假管理接口异常（对齐 GachaAdminError 约定）。"""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class FakeGachaAdmin:
+    """抽卡管理接口的假实现（只覆盖面板代理要调用的方法）。"""
+
+    ADMIN_API_VERSION = 1
+
+    def __init__(self) -> None:
+        self.pools = [
+            {
+                "id": 1,
+                "key": "demo",
+                "name": "测试池",
+                "status": "open",
+                "single_cost": 10,
+                "multi_cost": None,
+                "multi_size": 10,
+                "sort_order": 0,
+                "item_count": 2,
+                "rarities": [
+                    {"key": "R", "name": "R", "level": 1, "weight": 60}
+                ],
+            }
+        ]
+        self.status_counts = {
+            "pools": 1,
+            "open_pools": 1,
+            "items": 2,
+            "instances": 5,
+        }
+        self.fail: Exception | None = None
+        self.uploads: list[tuple[int, str, bytes]] = []
+        self.image_path: Path | None = None
+        self.blocks: list[tuple[str, bool, str]] = []
+
+    async def status(self):
+        if self.fail is not None:
+            raise self.fail
+        return dict(self.status_counts)
+
+    async def list_pools(self):
+        if self.fail is not None:
+            raise self.fail
+        return list(self.pools)
+
+    async def create_pool(self, payload):
+        if self.fail is not None:
+            raise self.fail
+        pool = {
+            "id": len(self.pools) + 1,
+            "key": payload.get("key"),
+            "name": payload.get("name"),
+            "status": "closed",
+        }
+        self.pools.append(pool)
+        return pool
+
+    async def update_pool(self, pool_id, payload):
+        if self.fail is not None:
+            raise self.fail
+        for pool in self.pools:
+            if pool["id"] == int(pool_id):
+                pool.update(payload)
+                return pool
+        raise FakeStatusError("卡池不存在", 404)
+
+    async def delete_pool(self, pool_id):
+        if self.fail is not None:
+            raise self.fail
+        for index, pool in enumerate(self.pools):
+            if pool["id"] == int(pool_id):
+                self.pools.pop(index)
+                return {"deleted": True}
+        raise FakeStatusError("卡池不存在", 404)
+
+    async def upload_pool_image(self, pool_id, filename, data):
+        if self.fail is not None:
+            raise self.fail
+        self.uploads.append((int(pool_id), filename, data))
+        return {"image": f"images/demo/{filename}", "item": {"key": "card"}}
+
+    async def image_file(self, item_id):
+        if self.image_path is None:
+            raise FakeStatusError("该藏品没有可用的本地图片", 404)
+        return self.image_path
+
+    async def search_users(self, keyword=""):
+        if self.fail is not None:
+            raise self.fail
+        return [{"owner_key": "default:10001", "cards": 3, "blocked": False}]
+
+    async def user_detail(self, owner_key):
+        if self.fail is not None:
+            raise self.fail
+        return {
+            "owner_key": owner_key,
+            "cards": 3,
+            "draws": 1,
+            "stats": {"draws": 1, "cards": 10, "spent": 90},
+            "block": None,
+            "inventory": {"items": [], "total": 3, "page": 1, "total_pages": 1},
+            "recent_draws": [],
+            "gifts": [],
+        }
+
+    async def grant(self, owner_key, item_id, count=1):
+        return {"instance_ids": [11] * int(count), "count": int(count)}
+
+    async def revoke(self, instance_id):
+        return {"removed": {"id": int(instance_id), "name": "测试卡"}}
+
+    async def set_block(self, owner_key, blocked, reason=""):
+        self.blocks.append((owner_key, bool(blocked), reason))
+        return {"owner_key": owner_key, "blocked": bool(blocked)}
+
+    async def clear_user(self, owner_key):
+        return {"owner_key": owner_key, "removed": 3}
+
+    async def list_packs(self):
+        return [{"name": "luotianyi", "images": 3, "has_manifest": False}]
+
+    async def import_pack(self, pack_name, *, pool_key=None):
+        if self.fail is not None:
+            raise self.fail
+        return {
+            "pool": {"id": 9, "key": pool_key or pack_name, "name": pack_name},
+            "created": 3,
+            "pool_items": [],
+            "skipped": [],
+            "packs": [],
+        }
+
+
+class GachaPanelTestCase(unittest.IsolatedAsyncioTestCase):
+    """收藏集抽卡面板代理路由测试（假管理接口 + 版本握手）。"""
+
+    def setUp(self) -> None:
+        self._tmpdir = support.make_tmp_dir()
+        self.data_dir = (
+            self._tmpdir / "data" / "plugin_data" / "astrbot_plugin_points"
+        )
+        self._old_resolver = main._resolve_data_dir
+        main._resolve_data_dir = lambda: self.data_dir
+        self.context = support.FakeContext()
+        config = stub_astrbot.AstrBotConfig(DEFAULT_CONFIG)
+        self.plugin = main.PointsPlugin(self.context, config)
+        self.request = FakeRequest()
+        self.panel = self.plugin.panel
+        self.panel._request_getter = lambda: self.request
+        self.admin = FakeGachaAdmin()
+
+    async def asyncTearDown(self) -> None:
+        await self.plugin.terminate()
+        main._resolve_data_dir = self._old_resolver
+        shutil.rmtree(self._tmpdir, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            support.TMP_ROOT.rmdir()
+
+    def register_gacha(self) -> None:
+        class Star:
+            pass
+
+        star_cls = Star()
+        star_cls.gacha_admin_api = self.admin
+        meta = support.FakeStarMeta(
+            panel_module.GACHA_PLUGIN_NAME,
+            author="zcz712",
+            display_name="收藏集抽卡",
+            version="1.0.0",
+        )
+        meta.star_cls = star_cls
+        self.context.stars = [meta]
+
+    async def link_gacha(self) -> None:
+        self.register_gacha()
+        self.request.body = {
+            "name": panel_module.GACHA_PLUGIN_NAME,
+            "linked": True,
+        }
+        response = await self.panel.handle_link()
+        self.assertEqual(response.status_code, 200)
+
+    # ------------------------------------------------------------------
+    async def test_gacha_status_unavailable_without_plugin(self):
+        self.context.stars = []
+        response = await self.panel.handle_gacha_status()
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data["available"])
+        self.assertEqual(response.data["reason"], "not_installed")
+
+    async def test_gacha_handlers_require_login(self):
+        self.request.username = None
+        for handler in (
+            self.panel.handle_gacha_status(),
+            self.panel.handle_gacha_pools_get(),
+            self.panel.handle_gacha_users_get(),
+        ):
+            response = await handler
+            self.assertEqual(response.status_code, 401)
+
+    async def test_gacha_pools_report_not_linked(self):
+        self.register_gacha()
+        response = await self.panel.handle_gacha_pools_get()
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("尚未链接", response.data["error"])
+
+    async def test_gacha_pools_proxy_and_error_mapping(self):
+        await self.link_gacha()
+        response = await self.panel.handle_gacha_pools_get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["items"][0]["key"], "demo")
+
+        self.request.body = {"key": "stage", "name": "舞台池"}
+        response = await self.panel.handle_gacha_pools_post()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["pool"]["key"], "stage")
+
+        self.admin.fail = FakeStatusError("该卡池已经发出过藏品", 409)
+        response = await self.panel.handle_gacha_pool_delete(1)
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("已经发出过", response.data["error"])
+
+        self.admin.fail = FakeStatusError("卡池不存在", 404)
+        response = await self.panel.handle_gacha_pool_post(999)
+        self.assertEqual(response.status_code, 404)
+
+    async def test_gacha_status_reports_counts_when_linked(self):
+        await self.link_gacha()
+        response = await self.panel.handle_gacha_status()
+        self.assertTrue(response.data["available"])
+        self.assertTrue(response.data["linked"])
+        self.assertEqual(response.data["counts"]["items"], 2)
+
+    async def test_gacha_upload_requires_file_field(self):
+        await self.link_gacha()
+        self.request.files = {}
+        response = await self.panel.handle_gacha_upload(1)
+        self.assertEqual(response.status_code, 400)
+
+    async def test_gacha_upload_passes_file_to_admin(self):
+        await self.link_gacha()
+        self.request.files = {
+            "file": support.FakeUpload("card.png", b"png-bytes")
+        }
+        response = await self.panel.handle_gacha_upload(1)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.admin.uploads, [(1, "card.png", b"png-bytes")])
+        self.assertEqual(response.data["item"]["key"], "card")
+
+    async def test_gacha_item_image_serves_file(self):
+        await self.link_gacha()
+        image = self.data_dir / "sample.png"
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"png")
+        self.admin.image_path = image
+        response = await self.panel.handle_gacha_item_image(7)
+        self.assertEqual(response.data["content_type"], "image/png")
+        self.assertTrue(response.data["file"].endswith("sample.png"))
+
+    async def test_gacha_users_and_user_detail(self):
+        await self.link_gacha()
+        self.request.query = {"q": "10001"}
+        response = await self.panel.handle_gacha_users_get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["items"][0]["owner_key"], "default:10001")
+
+        self.request.query = {"key": "default:10001"}
+        response = await self.panel.handle_gacha_user_get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["stats"]["spent"], 90)
+
+        self.request.query = {}
+        response = await self.panel.handle_gacha_user_get()
+        self.assertEqual(response.status_code, 400)
+
+    async def test_gacha_user_block_validates_bool(self):
+        await self.link_gacha()
+        self.request.body = {"user_key": "default:10001", "blocked": "yes"}
+        response = await self.panel.handle_gacha_user_block()
+        self.assertEqual(response.status_code, 400)
+
+        self.request.body = {
+            "user_key": "default:10001",
+            "blocked": True,
+            "reason": "作弊",
+        }
+        response = await self.panel.handle_gacha_user_block()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.admin.blocks[-1], ("default:10001", True, "作弊"))
+
+    async def test_gacha_user_grant_and_revoke(self):
+        await self.link_gacha()
+        self.request.body = {"user_key": "default:10001", "item_id": 5, "count": 2}
+        response = await self.panel.handle_gacha_user_grant()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["count"], 2)
+
+        self.request.body = {"user_key": "default:10001"}
+        response = await self.panel.handle_gacha_user_grant()
+        self.assertEqual(response.status_code, 400)
+
+        self.request.body = {"instance_id": 42}
+        response = await self.panel.handle_gacha_user_revoke()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["removed"]["id"], 42)
+
+        self.request.body = {}
+        response = await self.panel.handle_gacha_user_revoke()
+        self.assertEqual(response.status_code, 400)
+
+    async def test_gacha_user_clear(self):
+        await self.link_gacha()
+        self.request.body = {"user_key": "default:10001"}
+        response = await self.panel.handle_gacha_user_clear()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("3 件", response.data["message"])
+
+        self.request.body = {}
+        response = await self.panel.handle_gacha_user_clear()
+        self.assertEqual(response.status_code, 400)
+
+    async def test_gacha_packs_and_import_require_body(self):
+        await self.link_gacha()
+        response = await self.panel.handle_gacha_packs_get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["items"][0]["name"], "luotianyi")
+
+        self.request.body = {}
+        response = await self.panel.handle_gacha_import_post()
+        self.assertEqual(response.status_code, 400)
+
+        self.request.body = {"pack": "luotianyi"}
+        response = await self.panel.handle_gacha_import_post()
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("导入完成", response.data["message"])
 
 
 class FakeClock:

@@ -41,7 +41,9 @@
 
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="users" role="tab">用户积分</button>
+        <button class="tab" data-tab="ledger" role="tab">积分流水</button>
         <button class="tab" data-tab="echo" role="tab">回声洞管理</button>
+        <button class="tab" data-tab="gacha" role="tab">收藏集抽卡</button>
         <button class="tab" data-tab="links" role="tab">插件链接</button>
         <button class="tab" data-tab="config" role="tab">已链接配置</button>
         <button class="tab" data-tab="maintenance" role="tab">维护</button>
@@ -95,9 +97,63 @@
           <div class="pager" id="users-pager"></div>
         </section>
 
+        <!-- 积分流水 -->
+        <section class="panel" id="panel-ledger">
+          <div class="panel-head">
+            <h2>积分流水</h2>
+            <div class="toolbar">
+              <input
+                id="ledger-search"
+                class="input input-inline"
+                type="search"
+                placeholder="QQ 号 / 原因 / 操作人…"
+                autocomplete="off"
+              />
+              <select id="ledger-kind" class="input input-inline">
+                <option value="">全部类型</option>
+              </select>
+              <button class="btn btn-ghost btn-small" type="button" id="ledger-reset-btn">
+                重置
+              </button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>用户</th>
+                  <th>类型</th>
+                  <th>变动</th>
+                  <th>冻结</th>
+                  <th>事后（积分 / 可用）</th>
+                  <th>原因</th>
+                  <th>操作人</th>
+                </tr>
+              </thead>
+              <tbody id="ledger-table-body">
+                <tr>
+                  <td colspan="8" class="empty">加载中…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="pager" id="ledger-pager"></div>
+          <p class="field-hint">
+            流水是解释性记录：写入失败只记日志，不影响积分本身；保留期限与每人上限在积分中心配置里调整。
+          </p>
+        </section>
+
         <!-- 回声洞管理 -->
         <section class="panel" id="panel-echo">
           <div id="echo-root">
+            <p class="empty">加载中…</p>
+          </div>
+        </section>
+
+        <!-- 收藏集抽卡 -->
+        <section class="panel" id="panel-gacha">
+          <div id="gacha-root">
             <p class="empty">加载中…</p>
           </div>
         </section>
@@ -360,6 +416,129 @@
             确认
           </button>
         </div>
+      </div>
+    </dialog>
+
+    <!-- 卡池编辑弹窗 -->
+    <dialog id="dialog-gacha-pool" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-gacha-pool-title">新建卡池</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-gacha-pool">
+          关闭
+        </button>
+      </div>
+      <form id="dialog-gacha-pool-form" class="modal-body">
+        <input type="hidden" id="gacha-pool-id" />
+        <label class="field">
+          <span class="field-label">卡池标识（英文/数字/中文，创建后不可改）</span>
+          <input id="gacha-pool-key" class="input" type="text" placeholder="如 luotianyi" />
+        </label>
+        <label class="field">
+          <span class="field-label">名称</span>
+          <input id="gacha-pool-name" class="input" type="text" />
+        </label>
+        <label class="field">
+          <span class="field-label">描述</span>
+          <textarea id="gacha-pool-desc" class="input textarea" rows="2"></textarea>
+        </label>
+        <label class="field">
+          <span class="field-label">状态</span>
+          <select id="gacha-pool-status" class="input">
+            <option value="closed">关闭（不能抽，已抽到的不受影响）</option>
+            <option value="open">开放</option>
+          </select>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">单抽价格</span>
+            <input id="gacha-pool-single" class="input" type="number" min="0" step="1" />
+          </label>
+          <label class="field">
+            <span class="field-label">十连价格（留空=单抽×抽数）</span>
+            <input id="gacha-pool-multi" class="input" type="number" min="0" step="1" />
+          </label>
+          <label class="field">
+            <span class="field-label">多抽次数</span>
+            <input id="gacha-pool-size" class="input" type="number" min="1" step="1" />
+          </label>
+          <label class="field">
+            <span class="field-label">排序</span>
+            <input id="gacha-pool-sort" class="input" type="number" step="1" />
+          </label>
+        </div>
+        <p class="field-hint">稀有度与权重在「收藏品」视图里维护；新建卡池自带 R/SR/SSR/UR 四档。</p>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="dialog-gacha-pool">取消</button>
+          <button class="btn btn-primary" type="submit">保存卡池</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 藏品编辑弹窗 -->
+    <dialog id="dialog-gacha-item" class="modal">
+      <div class="modal-head">
+        <h3 id="dialog-gacha-item-title">新建藏品</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-gacha-item">
+          关闭
+        </button>
+      </div>
+      <form id="dialog-gacha-item-form" class="modal-body">
+        <input type="hidden" id="gacha-item-id" />
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">标识（创建后不可改）</span>
+            <input id="gacha-item-key" class="input" type="text" placeholder="如 tianyi_01" />
+          </label>
+          <label class="field">
+            <span class="field-label">名称</span>
+            <input id="gacha-item-name" class="input" type="text" />
+          </label>
+          <label class="field">
+            <span class="field-label">稀有度</span>
+            <select id="gacha-item-rarity" class="input"></select>
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">图片（相对路径 images/… 或 URL；留空则无图）</span>
+          <input id="gacha-item-image" class="input" type="text" />
+        </label>
+        <label class="field">
+          <span class="field-label">描述</span>
+          <textarea id="gacha-item-desc" class="input textarea" rows="2"></textarea>
+        </label>
+        <div class="field-row">
+          <label class="field">
+            <span class="field-label">权重覆盖（留空=同稀有度均分）</span>
+            <input id="gacha-item-weight" class="input" type="number" min="0" step="1" />
+          </label>
+          <div class="check-row">
+            <label class="switch switch-inline">
+              <input type="checkbox" id="gacha-item-enabled" />
+              <span></span>
+            </label>
+            <span>进入卡池（可被抽到）</span>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-ghost" type="button" data-close="dialog-gacha-item">取消</button>
+          <button class="btn btn-primary" type="submit">保存藏品</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- 待导入目录弹窗 -->
+    <dialog id="dialog-gacha-packs" class="modal">
+      <div class="modal-head">
+        <h3>待导入目录（packs/）</h3>
+        <button class="btn btn-ghost btn-small" type="button" data-close="dialog-gacha-packs">
+          关闭
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="gacha-packs-list"><p class="empty">加载中…</p></div>
+        <p class="field-hint">
+          导入会创建一个默认关闭的卡池；稀有度与藏品导入后可继续在面板里调整。
+        </p>
       </div>
     </dialog>
 
