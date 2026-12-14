@@ -732,6 +732,20 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
             self.plugin.config["checkin_card"]["boarding_backgrounds"], []
         )
 
+    async def test_card_boarding_background_dedicated_upload_endpoint(self):
+        # Bridge SDK 的 upload 不带查询串：登机牌池走专用端点
+        self.request.files = {"file": support.FakeUpload("moon.png", b"PNGBOARD")}
+        response = await self.panel.handle_card_boarding_background_upload()
+        self.assertEqual(response.status_code, 200, response.data)
+        rel = response.data["path"]
+        self.assertEqual(rel, "files/checkin_card/boarding_backgrounds/moon.png")
+        self.assertEqual(
+            self.plugin.config["checkin_card"]["boarding_backgrounds"], [rel]
+        )
+        self.assertFalse(
+            (self.data_dir / "files" / "checkin_card" / "backgrounds").exists()
+        )
+
     async def test_card_background_pool_rejects_unknown_pool(self):
         self.request.query = {"pool": "left"}
         response = await self.panel.handle_card_backgrounds_get()

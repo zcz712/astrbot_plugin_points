@@ -722,7 +722,12 @@ function bindCardBackgroundUpload() {
       let ok = 0;
       for (const file of files) {
         try {
-          await upload(`settings/card-backgrounds/upload?pool=${pool}`, file);
+          // Bridge SDK 的 upload endpoint 不接受查询串，登机牌池走专用端点
+          const endpoint =
+            pool === "boarding"
+              ? "settings/card-backgrounds/upload-boarding"
+              : "settings/card-backgrounds/upload";
+          await upload(endpoint, file);
           ok += 1;
         } catch (error) {
           toast(`上传 ${file.name} 失败：` + errorText(error), "error");

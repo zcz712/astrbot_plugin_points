@@ -890,6 +890,12 @@ class PointsPlugin(Star):
                 "上传签到卡片背景图",
             ),
             (
+                f"/{PLUGIN_NAME}/settings/card-backgrounds/upload-boarding",
+                self.panel.handle_card_boarding_background_upload,
+                ["POST"],
+                "上传登机牌背景图",
+            ),
+            (
                 f"/{PLUGIN_NAME}/settings/card-backgrounds/delete",
                 self.panel.handle_card_background_delete,
                 ["POST"],

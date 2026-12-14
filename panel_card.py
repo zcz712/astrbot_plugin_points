@@ -159,6 +159,16 @@ class CardPanelMixin:
         pool_key = self._pool_key(self._query_str("pool"))
         if pool_key is None:
             return error_response("未知的图池", status_code=400)
+        return await self._upload_background(pool_key)
+
+    async def handle_card_boarding_background_upload(self) -> Any:
+        """登机牌图池专用上传端点：Bridge SDK 的 upload 不接受查询串。"""
+        authed = self._require_auth()
+        if authed is not None:
+            return authed
+        return await self._upload_background("boarding")
+
+    async def _upload_background(self, pool_key: str) -> Any:
         config_key = POOL_CONFIG_KEYS[pool_key][0]
         upload = await self._gacha_upload_file()
         if upload is None:

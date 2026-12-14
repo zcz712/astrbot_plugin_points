@@ -218,7 +218,8 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 | POST | `/astrbot_plugin_points/settings` | 保存自身设置（`checkin_card` 逐项校验并与现有配置合并；两个图池键不可由此修改） |
 | GET | `/astrbot_plugin_points/settings/card-backgrounds` | 背景图池列表（`pool=side\|boarding`，上传目录 + 配置清单合并去重） |
 | GET | `/astrbot_plugin_points/settings/card-backgrounds/image` | 背景图内容（`path` + `as=base64` 缩略图） |
-| POST | `/astrbot_plugin_points/settings/card-backgrounds/upload` | 上传背景图（multipart `file`，`?pool=side\|boarding`），写入并同步到对应图池 |
+| POST | `/astrbot_plugin_points/settings/card-backgrounds/upload` | 上传侧边卡片图池背景图（multipart `file`；`?pool=` 保留兼容） |
+| POST | `/astrbot_plugin_points/settings/card-backgrounds/upload-boarding` | 上传登机牌图池背景图（multipart `file`；Bridge SDK 的 upload 不接受查询串） |
 | POST | `/astrbot_plugin_points/settings/card-backgrounds/delete` | 删除背景图（body 带 `pool`，同时清理上传文件与配置条目） |
 | GET | `/astrbot_plugin_points/echo/status` | 回声洞管理可用状态与计数 |
 | GET | `/astrbot_plugin_points/echo/list` | 回声洞列表（`status`/`mode`/`q`/`page`） |
