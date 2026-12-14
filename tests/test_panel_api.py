@@ -602,6 +602,8 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         card = data["values"]["checkin_card"]
         self.assertTrue(card["enabled"])
         self.assertEqual(card["card_side"], "auto")
+        self.assertEqual(card["layout"], "side")
+        self.assertEqual(card["mirror_character"], True)
         self.assertEqual(card["backgrounds"], [])
         self.assertEqual(card["background_dir"], "")
         self.assertEqual(card["font_path"], "")
@@ -633,9 +635,27 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.plugin.config["checkin_card"]["card_side"], "left")
 
+    async def test_settings_save_boarding_layout_and_mirror(self):
+        self.request.body = {
+            "values": {
+                "checkin_card": {
+                    "layout": "boarding",
+                    "mirror_character": False,
+                    "text": {"airline_cn": "天依航空"},
+                }
+            }
+        }
+        response = await self.panel.handle_settings_post()
+        self.assertEqual(response.status_code, 200, response.data)
+        card = self.plugin.config["checkin_card"]
+        self.assertEqual(card["layout"], "boarding")
+        self.assertEqual(card["mirror_character"], False)
+        self.assertEqual(card["text"]["airline_cn"], "天依航空")
+
     async def test_settings_rejects_bad_checkin_card_values(self):
         cases = [
             ({"checkin_card": {"card_side": "center"}}, "之一"),
+            ({"checkin_card": {"layout": "ticket"}}, "之一"),
             ({"checkin_card": {"backgrounds": ["files/x.jpg"]}}, "上传或删除"),
             ({"checkin_card": {"text": {"nope": "x"}}}, "未知的卡片文案项"),
             ({"checkin_card": {"nope": 1}}, "未知的签到卡片配置项"),

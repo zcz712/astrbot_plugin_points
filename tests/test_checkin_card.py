@@ -89,9 +89,11 @@ class CheckinCardTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = make_tmp_dir()
         cc.clear_background_cache()
+        cc.clear_boarding_cache()
 
     def tearDown(self) -> None:
         cc.clear_background_cache()
+        cc.clear_boarding_cache()
         shutil.rmtree(self.tmp, ignore_errors=True)
         with contextlib.suppress(OSError):
             TMP_ROOT.rmdir()
@@ -454,6 +456,145 @@ class CheckinCardTestCase(unittest.TestCase):
             # 由 ls 锚定保证。其余文字墨迹顶必须高度一致。
             tolerance = 12 if key == "number_bottom" else 4
             self.assertLess(abs(value - reference[key]), tolerance, f"{key} 随字体漂移")
+
+
+    # ------------------------------------------------------------------
+    # 登机牌排版
+    # ------------------------------------------------------------------
+    def test_boarding_render_outputs_jpeg_canvas_size(self):
+        blob = cc.render_card(
+            make_data(),
+            make_settings(self.tmp, layout="boarding"),
+            rng=random.Random(1),
+        )
+        self.assertGreater(len(blob), 20_000)
+        image = Image.open(io.BytesIO(blob))
+        self.assertEqual(image.format, "JPEG")
+        self.assertEqual(image.size, (cc.BP_WIDTH, cc.BP_HEIGHT))
+
+    def test_boarding_empty_pool_uses_fallback(self):
+        settings = make_settings(self.tmp, layout="boarding")
+        background = cc._pick_boarding_background(settings, random.Random(1))
+        self.assertEqual(background.size, (cc.BP_WIDTH, cc.BP_HEIGHT))
+        # 渐变顶色（柔光晕只增不减，允许轻微提亮）
+        for got, want in zip(background.getpixel((0, 0)), (142, 216, 255), strict=True):
+            self.assertGreaterEqual(got, want - 1)
+            self.assertLessEqual(got, want + 12)
+        bottom = background.getpixel((1370, 570))
+        self.assertLess(
+            max(abs(a - b) for a, b in zip(bottom, (235, 249, 255), strict=True)),
+            3,
+        )
+
+    def test_seat_for_is_stable_and_letter_mapped(self):
+        # 校准值：示例昵称的哈希字母为 E
+        self.assertEqual(cc.seat_for("零星想睡觉", 19), "19E")
+        self.assertEqual(
+            cc.seat_for("零星想睡觉", 19), cc.seat_for("零星想睡觉 ", 19)
+        )
+        seat = cc.seat_for("张越轩", 7)
+        self.assertTrue(seat.startswith("7"))
+        self.assertIn(seat[-1], cc.SEAT_LETTERS)
+        self.assertTrue(cc.seat_for("", 3).startswith("3"))  # 空昵称不抛错
+
+    def test_boarding_daily_seed_stable_and_date_bound(self):
+        self.assertEqual(cc._daily_seed(make_data(date_text="2026.12.14")), 20261214)
+        def render(rng):
+            return cc.render_card(
+                make_data(date_text="2026.12.14"),
+                make_settings(self.tmp, layout="boarding"),
+                rng=rng,
+            )
+        # 图池为空走内置底图：渲染与 rng 无关，当天结果逐字节一致
+        self.assertEqual(render(random.Random(1)), render(random.Random(99)))
+
+    def test_boarding_fit_background_anchors_subject(self):
+        # 1056x1888 竖图：纵向锚定后顶部从主体带开始，而不是顶对齐
+        image = Image.new("RGB", (1056, 1888), (220, 235, 250))
+        ImageDraw.Draw(image).rectangle((300, 700, 700, 1500), fill=(90, 140, 190))
+        fitted, flipped = cc._fit_boarding(image, None, mirror=False)
+        self.assertEqual(fitted.size, (cc.BP_WIDTH, cc.BP_HEIGHT))
+        self.assertFalse(flipped)
+        scale = max(cc.BP_WIDTH / 1056, cc.BP_HEIGHT / 1888)
+        scaled_h = int(1888 * scale + 0.5)
+        y0 = int(cc.BP_SUBJECT_TOP_REL * scaled_h) - cc.BP_SUBJECT_TOP_Y
+        self.assertEqual(y0, 736)
+        self.assertEqual(fitted.getpixel((10, 5)), (220, 235, 250))
+
+    def test_boarding_mirror_moves_character_left(self):
+        # 强边缘集中在右侧的底图：默认镜像后人物（强边缘）落到左半边
+        image = Image.new("RGB", (1600, 900), (235, 244, 250))
+        draw = ImageDraw.Draw(image)
+        for x in range(1200, 1500, 24):
+            draw.line((x, 200, x, 700), fill=(40, 70, 110), width=8)
+        fitted, flipped = cc._fit_boarding(image, None, mirror=True)
+        self.assertTrue(flipped)
+        left = region_mean(fitted, (0, 200, 400, 560))
+        right = region_mean(fitted, (980, 200, 1380, 560))
+        self.assertLess(left, right)
+
+    def test_boarding_no_mirror_when_character_left(self):
+        image = Image.new("RGB", (1600, 900), (235, 244, 250))
+        draw = ImageDraw.Draw(image)
+        for x in range(100, 400, 24):
+            draw.line((x, 200, x, 700), fill=(40, 70, 110), width=8)
+        fitted, flipped = cc._fit_boarding(image, None, mirror=True)
+        self.assertFalse(flipped)
+
+    def test_boarding_side_hint_overrides_mirror(self):
+        image = Image.new("RGB", (1600, 900), (235, 244, 250))
+        fitted, flipped = cc._fit_boarding(image, "left", mirror=True)
+        self.assertFalse(flipped)
+        fitted, flipped = cc._fit_boarding(image, "right", mirror=False)
+        self.assertTrue(flipped)
+
+    def test_boarding_render_with_pool_image(self):
+        bg = self.tmp / "bg"
+        bg.mkdir()
+        make_jpeg(bg / "a.jpg", size=(1600, 900))
+        settings = make_settings(self.tmp, layout="boarding")
+        blob = cc.render_card(make_data(), settings, rng=random.Random(1))
+        image = Image.open(io.BytesIO(blob))
+        self.assertEqual(image.size, (cc.BP_WIDTH, cc.BP_HEIGHT))
+
+    def test_boarding_text_placeholders(self):
+        settings = make_settings(self.tmp, layout="boarding")
+        settings.text["slogan"] = "{name} 的第 {days} 天"
+        settings.text["bonus_text"] = "奖励 {awarded}"
+        blob = cc.render_card(
+            make_data(name="天依"), settings, rng=random.Random(1)
+        )
+        self.assertGreater(len(blob), 20_000)
+
+    def test_from_config_parses_layout_and_mirror(self):
+        settings = cc.CardSettings.from_config(
+            {"checkin_card": {"layout": "BOARDING", "mirror_character": False}},
+            self.tmp,
+        )
+        self.assertEqual(settings.layout, "boarding")
+        self.assertFalse(settings.mirror_character)
+        settings = cc.CardSettings.from_config(
+            {"checkin_card": {"layout": "center"}}, self.tmp
+        )
+        self.assertEqual(settings.layout, "side")
+        self.assertTrue(settings.mirror_character)
+
+    @unittest.skipUnless(
+        BOLD_FONT.exists() and DENG_FONT.exists(), "需要本机微软雅黑与等线字体"
+    )
+    def test_boarding_layout_consistent_across_fonts(self):
+        """登机牌面板文字同样按墨迹定位：换字体墨迹位置一致。"""
+        data = make_data(name="张越轩")
+        tops = {}
+        for label, font_path in (("msyhbd", ""), ("deng", str(DENG_FONT))):
+            settings = make_settings(
+                self.tmp, layout="boarding", font_path=font_path
+            )
+            image = Image.open(
+                io.BytesIO(cc.render_card(data, settings, rng=random.Random(1)))
+            )
+            tops[label] = self._band_top(image, (566, 246, 720, 290))
+        self.assertLess(abs(tops["deng"] - tops["msyhbd"]), 4)
 
 
 if __name__ == "__main__":

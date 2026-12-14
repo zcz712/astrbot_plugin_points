@@ -489,6 +489,23 @@ function cardFieldRow(field, value) {
     : `<input class="input" type="text" data-card-field="card_side" value="${escapeHtml(
         group.card_side ?? "auto"
       )}" />`;
+  const layout = items.layout || {};
+  const layoutOptions = (layout.options || []).map((option, index) => ({
+    value: option,
+    label: (layout.labels || [])[index] || option,
+  }));
+  const layoutSelect = layoutOptions.length
+    ? `<select class="input" data-card-field="layout">${layoutOptions
+        .map(
+          (option) =>
+            `<option value="${escapeHtml(option.value)}"${
+              (group.layout || "side") === option.value ? " selected" : ""
+            }>${escapeHtml(option.label)}</option>`
+        )
+        .join("")}</select>`
+    : `<input class="input" type="text" data-card-field="layout" value="${escapeHtml(
+        group.layout ?? "side"
+      )}" />`;
   const textRows = Object.entries(textItems)
     .map(([key, sub]) => {
       const label = (sub && sub.description) || key;
@@ -512,8 +529,18 @@ function cardFieldRow(field, value) {
         } /><span></span></label>
       </div>
       <div class="card-settings-row">
-        <span class="card-label">卡片位置</span>
+        <span class="card-label">卡片排版</span>
+        ${layoutSelect}
+      </div>
+      <div class="card-settings-row">
+        <span class="card-label">卡片位置（仅侧边卡片）</span>
         ${sideSelect}
+      </div>
+      <div class="card-settings-row">
+        <span class="card-label">人物在右时镜像底图（登机牌）</span>
+        <label class="switch switch-inline"><input type="checkbox" data-card-field="mirror_character"${
+          group.mirror_character === undefined || group.mirror_character ? " checked" : ""
+        } /><span></span></label>
       </div>
       <div class="card-settings-row">
         <span class="card-label">背景图目录（可选）</span>
@@ -535,7 +562,7 @@ function cardFieldRow(field, value) {
         <label class="btn btn-ghost btn-small" style="cursor:pointer">上传底图
           <input type="file" id="card-background-input" accept=".jpg,.jpeg,.png,.webp" multiple hidden />
         </label>
-        <p class="field-hint">每次签到随机抽一张；文件名以 L- / 左- 开头强制卡片靠左，R- / 右- 靠右。上传与删除立即生效，无需点保存。</p>
+        <p class="field-hint">每次签到随机抽一张；文件名以 L- / 左- 开头强制靠左，R- / 右- 靠右（登机牌排版下指人物位置）。上传与删除立即生效，无需点保存。</p>
       </div>
       <div class="card-text-block">
         <span class="card-label">卡片文案</span>

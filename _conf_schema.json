@@ -20,10 +20,30 @@
         "hint": "关闭后签到恢复为文字回复。",
         "default": true
       },
+      "layout": {
+        "type": "string",
+        "description": "卡片排版",
+        "hint": "侧边卡片=竖版磨砂信息卡；登机牌=横版天依航空登机牌（含撕边存根）。",
+        "default": "side",
+        "options": [
+          "side",
+          "boarding"
+        ],
+        "labels": [
+          "侧边卡片",
+          "登机牌"
+        ]
+      },
+      "mirror_character": {
+        "type": "bool",
+        "description": "登机牌：人物在右时水平镜像底图",
+        "hint": "登机牌的信息面板固定在右侧；人物在右的底图默认镜像到左。文件名 L- / 左- 前缀强制人物在左（不镜像），R- / 右- 强制镜像。",
+        "default": true
+      },
       "card_side": {
         "type": "string",
         "description": "卡片位置",
-        "hint": "自动会逐张检测底图人物位置，把卡片放在较空的一侧。",
+        "hint": "自动会逐张检测底图人物位置，把卡片放在较空的一侧（仅侧边卡片排版生效）。",
         "default": "auto",
         "options": [
           "auto",
@@ -115,6 +135,62 @@
             "description": "冻结提示（留空则不显示该行）",
             "hint": "支持 {reserved} {available} 占位符。",
             "default": "其中冻结 {reserved}（可用 {available}）"
+          },
+          "airline_cn": {
+            "type": "string",
+            "description": "登机牌：航空公司名",
+            "default": "天依航空"
+          },
+          "airline_en": {
+            "type": "string",
+            "description": "登机牌：航空公司英文名",
+            "default": "TIAN YI AIRWAYS"
+          },
+          "flight_no": {
+            "type": "string",
+            "description": "登机牌：航班号",
+            "default": "TY712"
+          },
+          "route_from": {
+            "type": "string",
+            "description": "登机牌：出发地",
+            "default": "过去"
+          },
+          "route_to": {
+            "type": "string",
+            "description": "登机牌：目的地",
+            "default": "未来"
+          },
+          "passenger_label": {
+            "type": "string",
+            "description": "登机牌：乘客字段名",
+            "default": "乘客 PASSENGER"
+          },
+          "seat_label": {
+            "type": "string",
+            "description": "登机牌：座位字段名",
+            "default": "座位 SEAT"
+          },
+          "miles_label": {
+            "type": "string",
+            "description": "登机牌：里程字段名",
+            "default": "里程 MILES"
+          },
+          "bonus_text": {
+            "type": "string",
+            "description": "登机牌：今日奖励文案",
+            "hint": "支持 {awarded} 占位符。",
+            "default": "+{awarded} 积分"
+          },
+          "fine_print": {
+            "type": "string",
+            "description": "登机牌：票面小字",
+            "default": "本票仅限当日签到使用 · 明日请重新签到"
+          },
+          "stub_title": {
+            "type": "string",
+            "description": "登机牌：存根标题",
+            "default": "存根 STUB"
           },
           "fallback_name": {
             "type": "string",

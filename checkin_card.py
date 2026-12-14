@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
+import math
 import random
 import threading
 import unicodedata
@@ -31,6 +33,23 @@ CARD_MARGIN = 50  # 卡片到画布左右边的距离
 CARD_BLUR_RADIUS = 16
 CARD_BRIGHTEN = 0.78  # 磨砂层与纯白的混合比例，越大越亮
 JPEG_QUALITY = 90
+
+# 登机牌排版（1380x580 横版票面，信息面板固定在右侧）
+BP_WIDTH = 1380
+BP_HEIGHT = 580
+BP_PANEL_RADIUS = 18
+BP_MAIN_BOX = (530, 36, 1140, 460)
+BP_STUB_BOX = (1150, 36, 1352, 544)
+BP_PERF_X = 1145
+# 竖向裁切锚定：把底图 35% 高度处（人物上部）对齐到票面 y=127，
+# 人物脸不被面板压住、脚部尽量保留；超宽图的横向裁切取细节最密窗口。
+BP_SUBJECT_TOP_REL = 0.35
+BP_SUBJECT_TOP_Y = 127
+
+COLOR_NAVY = (22, 55, 95)          # 登机牌票面深字色
+COLOR_GREEN_TEXT = (58, 152, 114)  # 登机牌绿色字 / 描边
+COLOR_PERF = (150, 180, 205)       # 撕口虚线 / 分隔线
+SEAT_LETTERS = "ABCDEF"            # 仿真实机型的 6 列座位
 
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -57,6 +76,18 @@ DEFAULT_TEXT = {
     "slogan": "来和天依一起签到吧~",
     "reserved_note": "其中冻结 {reserved}（可用 {available}）",
     "fallback_name": "你",
+    # 登机牌排版文案
+    "airline_cn": "天依航空",
+    "airline_en": "TIAN YI AIRWAYS",
+    "flight_no": "TY712",
+    "route_from": "过去",
+    "route_to": "未来",
+    "passenger_label": "乘客 PASSENGER",
+    "seat_label": "座位 SEAT",
+    "miles_label": "里程 MILES",
+    "bonus_text": "+{awarded} 积分",
+    "fine_print": "本票仅限当日签到使用 · 明日请重新签到",
+    "stub_title": "存根 STUB",
 }
 TEXT_KEYS = tuple(DEFAULT_TEXT)
 
@@ -81,6 +112,16 @@ def format_text(template: str, values: dict[str, Any]) -> str:
     for key, value in values.items():
         result = result.replace("{" + key + "}", str(value))
     return result
+
+
+def seat_for(name: str, streak: int) -> str:
+    """登机牌座位号：连续天数 + 昵称哈希字母（A-F，每人固定）。
+
+    字母取 ``MD5(昵称) mod 6``；同一昵称恒得同一字母，改昵称会换座位。
+    """
+    source = (name or "").strip() or "-"
+    digest = hashlib.md5(source.encode("utf-8")).hexdigest()
+    return f"{streak}{SEAT_LETTERS[int(digest, 16) % len(SEAT_LETTERS)]}"
 
 
 @dataclass(frozen=True)
@@ -137,8 +178,17 @@ class CardSettings:
     """插件数据目录，上传的背景图相对路径以它为基准。"""
 
     enabled: bool = True
+    layout: str = "side"
+    """``side`` 侧边磨砂卡片；``boarding`` 登机牌横版票面。"""
+
     card_side: str = "auto"
-    """``auto`` 每张底图自动避让人物；``left`` / ``right`` 固定卡片位置。"""
+    """``auto`` 每张底图自动避让人物；``left`` / ``right`` 固定卡片位置。
+
+    仅侧边卡片排版生效。
+    """
+
+    mirror_character: bool = True
+    """登机牌排版：人物在右的底图是否水平镜像到左侧。"""
     backgrounds: tuple[Path, ...] = ()
     """配置页上传的背景图（``files/...`` 相对路径）。"""
 
@@ -171,6 +221,9 @@ class CardSettings:
             group = {}
 
         enabled = _as_bool(group.get("enabled"), True)
+        layout = str(group.get("layout") or "").strip().lower()
+        if layout not in ("side", "boarding"):
+            layout = "side"
         side = str(group.get("card_side") or "").strip().lower()
         if side not in ("auto", "left", "right"):
             side = "auto"
@@ -201,7 +254,9 @@ class CardSettings:
         return cls(
             data_dir=data_dir,
             enabled=enabled,
+            layout=layout,
             card_side=side,
+            mirror_character=_as_bool(group.get("mirror_character"), True),
             backgrounds=tuple(uploads),
             background_dir=directory,
             font_path=str(group.get("font_path") or "").strip(),
@@ -345,9 +400,9 @@ _SIDE_PREFIXES = {
 }
 
 
-def _pick_crop_x(scaled: Image.Image) -> int:
+def _pick_crop_x(scaled: Image.Image, target_width: int = CARD_WIDTH) -> int:
     """宽图裁竖条时，选边缘能量最高的窗口（人物位置）。"""
-    overflow = scaled.width - CARD_WIDTH
+    overflow = scaled.width - target_width
     if overflow <= 0:
         return 0
     mini_w = 100
@@ -358,7 +413,7 @@ def _pick_crop_x(scaled: Image.Image) -> int:
     col_sums = [
         sum(data[y * mini_w + x] for y in range(mini_h)) for x in range(mini_w)
     ]
-    window = max(1, CARD_WIDTH * mini_w // scaled.width)
+    window = max(1, target_width * mini_w // scaled.width)
     best_x, best_sum = 0, -1
     for start in range(mini_w - window + 1):
         total = sum(col_sums[start : start + window])
@@ -443,6 +498,133 @@ def pick_background(
             if loaded is not None:
                 return loaded
     return fallback_background(), "right"
+
+
+# ----------------------------------------------------------------------
+# 登机牌底图
+# ----------------------------------------------------------------------
+_boarding_cache: OrderedDict[tuple[str, int, bool], Image.Image] = OrderedDict()
+
+
+def clear_boarding_cache() -> None:
+    """清空登机牌底图缓存（测试用；运行期无需调用）。"""
+    with _background_lock:
+        _boarding_cache.clear()
+
+
+def _fit_boarding(
+    image: Image.Image,
+    side_hint: str | None = None,
+    mirror: bool = True,
+) -> tuple[Image.Image, bool]:
+    """登机牌底图：EXIF 补正、压平透明通道，等比铺满 1380x580 后锚定裁切。
+
+    竖向把底图 35% 高度处（人物上部）对齐到票面 ``BP_SUBJECT_TOP_Y``，
+    人物脸不被右侧面板压住、脚部尽量保留；超宽图的横向裁切选细节最
+    密集窗口。信息面板固定在右侧：检测人物在右（空侧在左）且允许
+    镜像时水平翻转底图让人物落到左侧；``side_hint`` 为 ``left`` /
+    ``right`` 时直接当作人物位置、跳过检测。返回 ``(底图, 是否镜像)``。
+    """
+    image = ImageOps.exif_transpose(image)
+    if image.mode == "RGBA":
+        flat = Image.new("RGB", image.size, (238, 247, 255))
+        flat.paste(image, mask=image.split()[3])
+    else:
+        flat = image.convert("RGB")
+    width, height = flat.size
+    scale = max(BP_WIDTH / width, BP_HEIGHT / height)
+    scaled = flat.resize(
+        (
+            max(BP_WIDTH, int(width * scale + 0.5)),
+            max(BP_HEIGHT, int(height * scale + 0.5)),
+        ),
+        Image.Resampling.BICUBIC,
+    )
+    if side_hint == "left":
+        flipped = False
+    elif side_hint == "right":
+        flipped = True
+    else:
+        # _detect_side 返回「较空的一侧」；空侧在左说明人物在右
+        flipped = mirror and _detect_side(scaled) == "left"
+    if flipped:
+        scaled = scaled.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    y0 = int(BP_SUBJECT_TOP_REL * scaled.height) - BP_SUBJECT_TOP_Y
+    y0 = max(0, min(y0, scaled.height - BP_HEIGHT))
+    x0 = _pick_crop_x(scaled, BP_WIDTH)
+    fitted = scaled.crop((x0, y0, x0 + BP_WIDTH, y0 + BP_HEIGHT))
+    return fitted, flipped
+
+
+def _load_boarding(path: Path, mirror: bool) -> Image.Image | None:
+    """读取一张登机牌底图（含裁切与镜像），带 LRU 缓存；失败返回 ``None``。"""
+    try:
+        mtime = int(path.stat().st_mtime)
+    except OSError:
+        return None
+    key = (str(path), mtime, mirror)
+    with _background_lock:
+        hit = _boarding_cache.get(key)
+        if hit is not None:
+            _boarding_cache.move_to_end(key)
+            return hit.copy()
+    try:
+        with Image.open(path) as opened:
+            fitted, _flipped = _fit_boarding(opened, _side_hint(path), mirror)
+    except Exception:
+        return None
+    with _background_lock:
+        _boarding_cache[key] = fitted
+        while len(_boarding_cache) > _BACKGROUND_CACHE_MAX:
+            _boarding_cache.popitem(last=False)
+    return fitted.copy()
+
+
+def _fallback_boarding() -> Image.Image:
+    """图池为空或全部损坏时登机牌的内置底图：天依蓝渐变 + 柔光圆点。"""
+    top = (142, 216, 255)
+    bottom = (235, 249, 255)
+    image = Image.new("RGB", (BP_WIDTH, BP_HEIGHT))
+    draw = ImageDraw.Draw(image)
+    for y in range(BP_HEIGHT):
+        ratio = y / (BP_HEIGHT - 1)
+        color = tuple(
+            int(top[i] + (bottom[i] - top[i]) * ratio) for i in range(3)
+        )
+        draw.line([(0, y), (BP_WIDTH, y)], fill=color)
+    # 用 L 蒙版 + 纯白叠加做柔光：避免 RGBA 逐通道模糊在光斑边缘产生暗色 fringe
+    mask = Image.new("L", image.size, 0)
+    mask_draw = ImageDraw.Draw(mask)
+    spots = (
+        (180, 120, 130, 24),
+        (1080, 90, 100, 20),
+        (980, 380, 170, 16),
+        (420, 460, 140, 14),
+        (1240, 300, 110, 12),
+    )
+    for cx, cy, radius, alpha in spots:
+        mask_draw.ellipse(
+            (cx - radius, cy - radius, cx + radius, cy + radius),
+            fill=alpha * 5,
+        )
+    mask = mask.filter(ImageFilter.GaussianBlur(42))
+    white = Image.new("RGB", image.size, (255, 255, 255))
+    image.paste(white, (0, 0), mask)
+    return image
+
+
+def _pick_boarding_background(
+    settings: CardSettings, rng: random.Random
+) -> Image.Image:
+    """从图池随机抽一张登机牌底图；逐张重试，全部失败用内置渐变底。"""
+    pool = list(list_backgrounds(settings))
+    if pool:
+        rng.shuffle(pool)
+        for path in pool:
+            loaded = _load_boarding(path, settings.mirror_character)
+            if loaded is not None:
+                return loaded
+    return _fallback_boarding()
 
 
 # ----------------------------------------------------------------------
@@ -594,9 +776,14 @@ def sanitize_name(
     fontset: FontSet,
     fallback: str,
     max_width: int,
+    font_size: int = 46,
 ) -> str:
-    """清洗昵称：去控制字符与字体画不出的字符，超宽截断加省略号。"""
-    font = fontset.font(46, bold=True)
+    """清洗昵称：去控制字符与字体画不出的字符，超宽截断加省略号。
+
+    ``font_size`` 是截断度量用的字号，调用方按实际渲染字号传入，
+    避免按更大字号度量导致过早截断；默认 46 保持旧调用行为。
+    """
+    font = fontset.font(font_size, bold=True)
     measure = ImageDraw.Draw(Image.new("L", (8, 8)))
     cleaned: list[str] = []
     for char in (raw or "").strip():
@@ -662,14 +849,22 @@ def _draw_tracked(
     font: ImageFont.FreeTypeFont,
     fill,
     tracking: int,
+    stroke_width: int = 0,
+    stroke_fill=(255, 255, 255),
 ) -> None:
-    """带字距地画一行字（标题用），墨迹顶钉在 ``xy`` 处。"""
+    """带字距地画一行字（标题用），墨迹顶钉在 ``xy`` 处。
+
+    ``stroke_width`` 非零时带描边（登机牌画在底图上的标题用）。
+    """
     if not text:
         return
     delta = _ink_top_delta(draw, xy, text, font)
+    kwargs: dict[str, Any] = {}
+    if stroke_width:
+        kwargs = {"stroke_width": stroke_width, "stroke_fill": stroke_fill}
     x, y = xy
     for char in text:
-        draw.text((x, y - delta), char, font=font, fill=fill)
+        draw.text((x, y - delta), char, font=font, fill=fill, **kwargs)
         x += draw.textlength(char, font=font) + tracking
 
 
@@ -1021,17 +1216,429 @@ def _compose_card(
     return base
 
 
+# ----------------------------------------------------------------------
+# 登机牌排版
+# ----------------------------------------------------------------------
+def _dashed_line(
+    draw: ImageDraw.ImageDraw,
+    start: tuple[int, int],
+    end: tuple[int, int],
+    dash: int,
+    gap: int,
+    fill,
+    width: int,
+) -> None:
+    """虚线（撕口 / 航线）。"""
+    x1, y1 = start
+    x2, y2 = end
+    length = math.hypot(x2 - x1, y2 - y1)
+    if length <= 0:
+        return
+    ux, uy = (x2 - x1) / length, (y2 - y1) / length
+    pos = 0.0
+    while pos < length:
+        stop = min(pos + dash, length)
+        draw.line(
+            [(x1 + ux * pos, y1 + uy * pos), (x1 + ux * stop, y1 + uy * stop)],
+            fill=fill,
+            width=width,
+        )
+        pos += dash + gap
+
+
+def _draw_ink_top_stroked(
+    draw: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    fill,
+    stroke: int,
+    stroke_fill=(255, 255, 255),
+) -> None:
+    """墨迹顶钉位的描边文字（画在底图上的标题，任意背景可读）。"""
+    delta = _ink_top_delta(draw, xy, text, font)
+    draw.text(
+        (xy[0], xy[1] - delta),
+        text,
+        font=font,
+        fill=fill,
+        stroke_width=stroke,
+        stroke_fill=stroke_fill,
+    )
+
+
+def _draw_ink_center(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    fill,
+) -> None:
+    """把文字墨迹盒中心对齐到 (cx, cy)（药丸里的文字用）。"""
+    width = draw.textlength(text, font=font)
+    bbox = draw.textbbox((0, 0), text, font=font)
+    draw.text(
+        (cx - width / 2, cy - (bbox[1] + bbox[3]) / 2), text, font=font, fill=fill
+    )
+
+
+def _draw_plane_icon(
+    overlay: Image.Image,
+    cx: float,
+    cy: float,
+    size: float,
+    color,
+    halo=None,
+) -> None:
+    """纸飞机图标（航线中点），多边形绘制不依赖字体。"""
+    icon = Image.new("RGBA", overlay.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(icon)
+    if halo:
+        radius = size * 1.15
+        draw.ellipse(
+            (cx - radius, cy - radius, cx + radius, cy + radius), fill=halo
+        )
+    draw.polygon(
+        [
+            (cx - 0.8 * size, cy - 0.38 * size),
+            (cx + 0.95 * size, cy),
+            (cx - 0.8 * size, cy + 0.38 * size),
+            (cx - 0.45 * size, cy),
+        ],
+        fill=color,
+    )
+    overlay.alpha_composite(icon)
+
+
+def _pseudo_qr(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    size: int,
+    seed: int,
+    fg,
+    bg=None,
+) -> None:
+    """装饰性伪二维码：固定种子的随机点阵 + 三个定位角，扫不出内容。"""
+    rng = random.Random(seed)
+    cells = 21
+    cell = size / cells
+    if bg:
+        draw.rectangle((x - 6, y - 6, x + size + 6, y + size + 6), fill=bg)
+    for row in range(cells):
+        for col in range(cells):
+            if rng.random() < 0.44:
+                draw.rectangle(
+                    (
+                        x + col * cell,
+                        y + row * cell,
+                        x + col * cell + cell,
+                        y + row * cell + cell,
+                    ),
+                    fill=fg,
+                )
+
+    def finder(fx: float, fy: float) -> None:
+        draw.rectangle((fx, fy, fx + 7 * cell, fy + 7 * cell), fill=fg)
+        inner = (255, 255, 255) if bg is None else bg
+        draw.rectangle(
+            (fx + cell, fy + cell, fx + 6 * cell, fy + 6 * cell), fill=inner
+        )
+        draw.rectangle(
+            (fx + 2 * cell, fy + 2 * cell, fx + 5 * cell, fy + 5 * cell), fill=fg
+        )
+
+    finder(x, y)
+    finder(x + 14 * cell, y)
+    finder(x, y + 14 * cell)
+
+
+def _pseudo_barcode(
+    draw: ImageDraw.ImageDraw,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    seed: int,
+    color,
+) -> None:
+    """装饰性伪条形码：固定种子的随机宽窄条，扫码枪读不出内容。"""
+    rng = random.Random(seed)
+    cursor = x
+    while cursor < x + width - 6:
+        bar = rng.choice((2, 3, 4, 6, 9))
+        if rng.random() < 0.55:
+            draw.rectangle((cursor, y, cursor + bar, y + height), fill=color)
+        cursor += bar + rng.choice((2, 3, 4, 5))
+
+
+def _daily_seed(data: CardData) -> int:
+    """假码种子：取日期数字（当天固定、隔天变化），与随机数 rng 无关。"""
+    digits = "".join(ch for ch in data.date_text if ch.isdigit())
+    return int(digits) if digits else 0
+
+
+def _bp_pill(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    text: str,
+    font: ImageFont.FreeTypeFont,
+    fg,
+    outline,
+    outline_width: int = 3,
+    padx: int = 12,
+) -> None:
+    """圆角药丸（描边式）：登机牌的「今日已打卡」状态。"""
+    text_w = draw.textlength(text, font=font)
+    ascent, descent = font.getmetrics()
+    height = ascent + descent
+    draw.rounded_rectangle(
+        (
+            cx - text_w / 2 - padx,
+            cy - height / 2,
+            cx + text_w / 2 + padx,
+            cy + height / 2,
+        ),
+        radius=height / 2,
+        outline=outline,
+        width=outline_width,
+    )
+    _draw_ink_center(draw, cx, cy, text, font, fg)
+
+
+def _render_boarding_content(
+    overlay: Image.Image,
+    data: CardData,
+    settings: CardSettings,
+    fontset: FontSet,
+) -> None:
+    """在整幅 RGBA 内容层上绘制登机牌：底图标题 + 磨砂面板信息 + 存根。"""
+    draw = ImageDraw.Draw(overlay)
+    values = data.placeholders()
+    fallback_name = settings.text_value("fallback_name")
+    seat_source = data.name if data.name.strip() else fallback_name
+    seat = seat_for(seat_source, data.streak)
+    values["seat"] = seat
+    name = sanitize_name(data.name, fontset, fallback_name, 170, font_size=22)
+    seed = _daily_seed(data)
+
+    # ---- 底图标题（白描边，任意底图可读）----
+    _draw_note_icon(overlay, 78, 64, 30)
+    _draw_ink_top_stroked(
+        draw,
+        (122, 38),
+        settings.text_value("airline_cn"),
+        fontset.font(34, bold=True),
+        COLOR_NAVY + (255,),
+        3,
+    )
+    _draw_tracked(
+        draw,
+        (124, 82),
+        settings.text_value("airline_en"),
+        fontset.font(14),
+        (90, 120, 155, 255),
+        3,
+        stroke_width=2,
+    )
+
+    # ---- 航班号药丸 ----
+    flight = settings.text_value("flight_no")
+    flight_font = fontset.font(20, bold=True)
+    flight_w = draw.textlength(flight, font=flight_font)
+    ascent, descent = flight_font.getmetrics()
+    pill_h = ascent + descent + 12
+    draw.rounded_rectangle(
+        (
+            830 - flight_w / 2 - 16,
+            76 - pill_h / 2,
+            830 + flight_w / 2 + 16,
+            76 + pill_h / 2,
+        ),
+        radius=pill_h / 2,
+        fill=COLOR_NAVY + (255,),
+    )
+    _draw_ink_center(draw, 830, 76, flight, flight_font, (255, 255, 255, 255))
+
+    # ---- 过去 → 未来 ----
+    route_font = fontset.font(40, bold=True)
+    route_from = settings.text_value("route_from")
+    route_to = settings.text_value("route_to")
+    _draw_ink_top(draw, (566, 116), route_from, route_font, COLOR_NAVY + (255,))
+    route_to_w = draw.textlength(route_to, font=route_font)
+    _draw_ink_top(
+        draw, (1104 - route_to_w, 116), route_to, route_font, COLOR_NAVY + (255,)
+    )
+    _dashed_line(draw, (660, 136), (1000, 136), 12, 9, COLOR_PERF + (255,), 3)
+    _draw_plane_icon(
+        overlay, 830, 136, 15, COLOR_BLUE_DEEP + (255,), halo=(255, 255, 255, 255)
+    )
+    date_text = f"{data.date_text} · {data.weekday_text}"
+    date_font = fontset.font(17)
+    date_w = draw.textlength(date_text, font=date_font)
+    _draw_ink_top(
+        draw, (830 - date_w / 2, 170), date_text, date_font, COLOR_SUB + (255,)
+    )
+    draw.line((566, 204, 1104, 204), fill=(170, 196, 222, 255), width=1)
+
+    # ---- 信息栏：乘客 / 座位 / 里程 ----
+    columns = (
+        (566, settings.text_value("passenger_label"), name),
+        (748, settings.text_value("seat_label"), seat),
+        (930, settings.text_value("miles_label"), str(data.points)),
+    )
+    for x, label, value in columns:
+        _draw_ink_top(draw, (x, 226), label, fontset.font(15), COLOR_SUB + (255,))
+        _draw_ink_top(
+            draw, (x, 254), value, fontset.font(22, bold=True), COLOR_NAVY + (255,)
+        )
+
+    # ---- 状态与奖励 ----
+    _bp_pill(
+        draw,
+        618,
+        318,
+        settings.text_value("status_text"),
+        fontset.font(16, bold=True),
+        COLOR_GREEN_TEXT + (255,),
+        COLOR_GREEN_TEXT + (255,),
+        3,
+    )
+    bonus = format_text(settings.text_value("bonus_text"), values)
+    bonus_font = fontset.font(16, bold=True)
+    bonus_box = draw.textbbox((0, 0), bonus, font=bonus_font)
+    draw.text(
+        (690, 318 - (bonus_box[1] + bonus_box[3]) / 2),
+        bonus,
+        font=bonus_font,
+        fill=COLOR_GREEN_TEXT + (255,),
+    )
+    slogan = format_text(settings.text_value("slogan"), values)
+    _draw_ink_top(
+        draw,
+        (566, 358),
+        slogan,
+        fontset.font(15, bold=True),
+        COLOR_GREEN_TEXT + (255,),
+    )
+    _draw_ink_top(
+        draw,
+        (566, 390),
+        format_text(settings.text_value("fine_print"), values),
+        fontset.font(14),
+        COLOR_SUB + (255,),
+    )
+    _pseudo_barcode(draw, 880, 300, 224, 60, seed + 2, COLOR_NAVY + (255,))
+    checkin_no = f"CHECK-IN NO. {data.date_text.replace('.', '')}-{data.points}"
+    no_font = fontset.font(12)
+    no_w = draw.textlength(checkin_no, font=no_font)
+    _draw_ink_top(
+        draw, (992 - no_w / 2, 366), checkin_no, no_font, COLOR_SUB + (255,)
+    )
+
+    # ---- 撕口虚线 + 存根 ----
+    _dashed_line(
+        draw,
+        (BP_PERF_X, 46),
+        (BP_PERF_X, 534),
+        10,
+        8,
+        COLOR_PERF + (255,),
+        3,
+    )
+    _draw_ink_top(
+        draw,
+        (1180, 54),
+        settings.text_value("stub_title"),
+        fontset.font(19, bold=True),
+        COLOR_NAVY + (255,),
+    )
+    stub_name = sanitize_name(data.name, fontset, fallback_name, 108, font_size=16)
+    stub_rows = (
+        ("乘客", stub_name),
+        ("航班", flight),
+        ("日期", data.date_text),
+        ("座位", seat),
+        ("区间", f"{route_from}→{route_to}"),
+    )
+    row_y = 106
+    for label, value in stub_rows:
+        _draw_ink_top(draw, (1180, row_y), label, fontset.font(13), COLOR_SUB + (255,))
+        _draw_ink_top(
+            draw,
+            (1232, row_y - 3),
+            value,
+            fontset.font(16, bold=True),
+            COLOR_NAVY + (255,),
+        )
+        row_y += 52
+    _pseudo_qr(draw, 1238, 372, 70, seed + 1, COLOR_NAVY + (255,), (240, 247, 252))
+    _bp_pill(
+        draw,
+        1251,
+        494,
+        settings.text_value("status_text"),
+        fontset.font(14, bold=True),
+        COLOR_GREEN_TEXT + (255,),
+        COLOR_GREEN_TEXT + (255,),
+        2,
+    )
+
+
+def _compose_boarding(
+    base: Image.Image,
+    data: CardData,
+    settings: CardSettings,
+    fontset: FontSet,
+) -> Image.Image:
+    """登机牌票面：底图 + 面板投影 + 两块磨砂面板 + 内容层。"""
+    shadow = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    for box in (BP_MAIN_BOX, BP_STUB_BOX):
+        x0, y0, x1, y1 = box
+        shadow_draw.rounded_rectangle(
+            (x0, y0 + 6, x1, y1 + 8),
+            radius=BP_PANEL_RADIUS,
+            fill=(30, 55, 85, 70),
+        )
+    shadow = shadow.filter(ImageFilter.GaussianBlur(14))
+    base.paste(shadow, (0, 0), shadow)
+
+    for box in (BP_MAIN_BOX, BP_STUB_BOX):
+        frost = _frosted_layer(base, box)
+        mask = Image.new("L", (box[2] - box[0], box[3] - box[1]), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, mask.width, mask.height), radius=BP_PANEL_RADIUS, fill=255
+        )
+        base.paste(frost, (box[0], box[1]), mask)
+        edge = ImageDraw.Draw(base)
+        edge.rounded_rectangle(
+            box, radius=BP_PANEL_RADIUS, outline=(255, 255, 255), width=2
+        )
+
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    _render_boarding_content(overlay, data, settings, fontset)
+    base.paste(overlay, (0, 0), overlay)
+    return base
+
+
 def render_card(
     data: CardData,
     settings: CardSettings,
     rng: random.Random | None = None,
 ) -> bytes:
-    """渲染签到卡片，返回 JPEG 字节。"""
+    """渲染签到卡片，返回 JPEG 字节；按 ``settings.layout`` 分发排版。"""
     if rng is None:
         rng = random.Random()
     fontset = find_fonts(settings.font_path)
-    base, side = pick_background(settings, rng)
-    card = _compose_card(base, data, settings, fontset, side)
+    if settings.layout == "boarding":
+        base = _pick_boarding_background(settings, rng)
+        card = _compose_boarding(base, data, settings, fontset)
+    else:
+        base, side = pick_background(settings, rng)
+        card = _compose_card(base, data, settings, fontset, side)
     buffer = io.BytesIO()
     card.save(buffer, "JPEG", quality=JPEG_QUALITY)
     return buffer.getvalue()

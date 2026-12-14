@@ -93,22 +93,29 @@ IANA 时区。字体不随插件分发，自动寻找系统中文字体（微软
 | 配置项 | 类型 | 默认 | 说明 |
 | --- | --- | --- | --- |
 | `enabled` | bool | `true` | 关闭后签到恢复文字回复 |
-| `card_side` | string | `auto` | `auto` 逐张检测底图空侧放卡片；`left` / `right` 固定位置 |
+| `layout` | string | `side` | `side` 侧边磨砂卡片；`boarding` 登机牌横版票面（含撕边存根） |
+| `mirror_character` | bool | `true` | 登机牌排版：人物在右的底图自动水平镜像到左侧（面板固定在右） |
+| `card_side` | string | `auto` | `auto` 逐张检测底图空侧放卡片；`left` / `right` 固定位置（仅侧边卡片生效） |
 | `backgrounds` | file | `[]` | 配置页上传底图（jpg / png / webp，多选），每次签到随机抽一张 |
 | `background_dir` | string | 空 | 额外底图目录；留空用数据目录下的 `checkin_card/` |
 | `font_path` | string | 空 | 字体文件路径；留空自动寻找系统中文字体 |
-| `text` | object | 见下 | 卡片文案，支持 `{name}` `{date}` `{weekday}` `{days}` `{total}` `{points}` `{awarded}` `{reserved}` `{available}` 占位符 |
+| `text` | object | 见下 | 卡片文案，支持 `{name}` `{date}` `{weekday}` `{days}` `{total}` `{points}` `{awarded}` `{reserved}` `{available}` `{seat}` 占位符 |
 
 文案项与默认值：标题 `CHECK IN WITH TIANYI`、单位 `天`、`连续打卡`、`累计签到`、
 `总积分`、`今日获得`、`今日已打卡`、`明天再来`、标语 `来和天依一起签到吧~`、
 冻结提示 `其中冻结 {reserved}（可用 {available}）`（留空则不显示该行）、
-替代名 `你`。
+替代名 `你`。登机牌排版另有：航空公司 `天依航空` / `TIAN YI AIRWAYS`、
+航班号 `TY712`、区间 `过去` / `未来`、字段名 `乘客 PASSENGER` / `座位 SEAT` /
+`里程 MILES`、奖励 `+{awarded} 积分`、小字 `本票仅限当日签到使用 · 明日请重新签到`、
+存根标题 `存根 STUB`（标语与状态文字与侧边卡片共用）。
+登机牌座位号 = 连续天数 + `MD5(昵称) mod 6` 映射的 A-F 字母，同一昵称恒定。
 
 底图选择规则：
 
 - 上传列表与目录里的图片合并去重，按 `random` 随机抽取，坏图自动跳过；
 - 图池为空或全部损坏时用内置的天依蓝渐变底；
-- 文件名以 `L-` / `左-` 开头强制卡片靠左，`R-` / `右-` 靠右（检测判错时兜底）；
+- 文件名以 `L-` / `左-` 开头强制靠左，`R-` / `右-` 靠右（检测判错时兜底；
+  登机牌排版下前缀指人物位置，人物在右且允许镜像时底图会水平翻转）；
 - 自动检测对边缘能量取平方比较左右两半，差距不足 1% 视为均衡、默认放右侧；
   极端杂乱的背景仍可能判错，属概率性启发式。
 
