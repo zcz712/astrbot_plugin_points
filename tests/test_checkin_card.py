@@ -552,7 +552,9 @@ class CheckinCardTestCase(unittest.TestCase):
         bg = self.tmp / "bg"
         bg.mkdir()
         make_jpeg(bg / "a.jpg", size=(1600, 900))
-        settings = make_settings(self.tmp, layout="boarding")
+        settings = make_settings(
+            self.tmp, layout="boarding", boarding_background_dir=bg
+        )
         blob = cc.render_card(make_data(), settings, rng=random.Random(1))
         image = Image.open(io.BytesIO(blob))
         self.assertEqual(image.size, (cc.BP_WIDTH, cc.BP_HEIGHT))
@@ -595,6 +597,78 @@ class CheckinCardTestCase(unittest.TestCase):
             )
             tops[label] = self._band_top(image, (566, 246, 720, 290))
         self.assertLess(abs(tops["deng"] - tops["msyhbd"]), 4)
+
+    def test_boarding_pool_is_separate_from_side_pool(self):
+        # 侧边图池有图、登机牌图池为空：登机牌仍用内置渐变底
+        bg = self.tmp / "bg"
+        bg.mkdir()
+        make_jpeg(bg / "side.jpg", size=(1600, 900))
+        settings = make_settings(self.tmp, layout="boarding")
+        fallback = cc._pick_boarding_background(settings, random.Random(1))
+        self.assertEqual(fallback.size, (cc.BP_WIDTH, cc.BP_HEIGHT))
+        self.assertLess(
+            max(
+                abs(a - b)
+                for a, b in zip(
+                    fallback.getpixel((1370, 570)), (235, 249, 255), strict=True
+                )
+            ),
+            3,
+        )
+
+    def test_boarding_pool_used_when_present(self):
+        bg = self.tmp / "bgb"
+        bg.mkdir()
+        image = Image.new("RGB", (cc.BP_WIDTH, cc.BP_HEIGHT), (10, 20, 30))
+        image.save(bg / "boarding.jpg", quality=95)
+        settings = make_settings(
+            self.tmp, layout="boarding", boarding_background_dir=bg
+        )
+        picked = cc._pick_boarding_background(settings, random.Random(1))
+        self.assertLess(region_mean(picked, (100, 100, 300, 300)), 40)
+
+    def test_list_boarding_backgrounds_merges_and_dedupes(self):
+        bg = self.tmp / "bgb"
+        bg.mkdir()
+        make_jpeg(bg / "b2.jpg")
+        make_jpeg(bg / "b1.jpg")
+        uploads = self.tmp / "files" / "x" / "up.jpg"
+        uploads.parent.mkdir(parents=True)
+        make_jpeg(uploads)
+        settings = cc.CardSettings(
+            data_dir=self.tmp,
+            backgrounds=(uploads,),
+            boarding_backgrounds=(uploads,),
+            boarding_background_dir=bg,
+        )
+        # 上传列表在前、目录扫描在后（按文件名排序）
+        self.assertEqual(
+            [p.name for p in cc.list_boarding_backgrounds(settings)],
+            ["up.jpg", "b1.jpg", "b2.jpg"],
+        )
+        self.assertEqual(
+            [p.name for p in cc.list_backgrounds(settings)], ["up.jpg"]
+        )
+
+    def test_from_config_parses_boarding_backgrounds(self):
+        settings = cc.CardSettings.from_config(
+            {
+                "checkin_card": {
+                    "boarding_backgrounds": ["files/a.jpg"],
+                    "boarding_background_dir": str(self.tmp / "bgb"),
+                }
+            },
+            self.tmp,
+        )
+        self.assertEqual(
+            settings.boarding_backgrounds, (self.tmp / "files" / "a.jpg",)
+        )
+        self.assertEqual(settings.boarding_background_dir, self.tmp / "bgb")
+        settings = cc.CardSettings.from_config({}, self.tmp)
+        self.assertEqual(
+            settings.boarding_background_dir,
+            self.tmp / "checkin_card_boarding",
+        )
 
 
 if __name__ == "__main__":

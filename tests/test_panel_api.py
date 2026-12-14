@@ -605,6 +605,8 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(card["layout"], "side")
         self.assertEqual(card["mirror_character"], True)
         self.assertEqual(card["backgrounds"], [])
+        self.assertEqual(card["boarding_backgrounds"], [])
+        self.assertEqual(card["boarding_background_dir"], "")
         self.assertEqual(card["background_dir"], "")
         self.assertEqual(card["font_path"], "")
         self.assertEqual(card["text"]["title"], "CHECK IN WITH TIANYI")
@@ -656,6 +658,7 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         cases = [
             ({"checkin_card": {"card_side": "center"}}, "之一"),
             ({"checkin_card": {"layout": "ticket"}}, "之一"),
+            ({"checkin_card": {"boarding_backgrounds": ["files/x.jpg"]}}, "图池"),
             ({"checkin_card": {"backgrounds": ["files/x.jpg"]}}, "上传或删除"),
             ({"checkin_card": {"text": {"nope": "x"}}}, "未知的卡片文案项"),
             ({"checkin_card": {"nope": 1}}, "未知的签到卡片配置项"),
@@ -696,6 +699,52 @@ class PanelAPITestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(deleted.data["removed_file"])
         self.assertFalse(target.exists())
         self.assertEqual(self.plugin.config["checkin_card"]["backgrounds"], [])
+
+    async def test_card_boarding_background_pool_endpoints(self):
+        self.request.query = {"pool": "boarding"}
+        self.request.files = {
+            "file": support.FakeUpload("moon.png", b"PNGBOARD")
+        }
+        response = await self.panel.handle_card_background_upload()
+        self.assertEqual(response.status_code, 200, response.data)
+        rel = response.data["path"]
+        self.assertEqual(rel, "files/checkin_card/boarding_backgrounds/moon.png")
+        self.assertEqual(
+            self.plugin.config["checkin_card"]["boarding_backgrounds"], [rel]
+        )
+        self.assertEqual(
+            self.plugin.config["checkin_card"].get("backgrounds", []), []
+        )
+
+        listing = (await self.panel.handle_card_backgrounds_get()).data
+        self.assertEqual(
+            listing["items"], [{"path": rel, "name": "moon.png", "exists": True}]
+        )
+        self.request.query = {"pool": "side"}
+        side_listing = (await self.panel.handle_card_backgrounds_get()).data
+        self.assertEqual(side_listing["items"], [])
+
+        self.request.query = {"pool": "boarding"}
+        self.request.body = {"path": rel, "pool": "boarding"}
+        deleted = await self.panel.handle_card_background_delete()
+        self.assertTrue(deleted.data["removed_file"])
+        self.assertEqual(
+            self.plugin.config["checkin_card"]["boarding_backgrounds"], []
+        )
+
+    async def test_card_background_pool_rejects_unknown_pool(self):
+        self.request.query = {"pool": "left"}
+        response = await self.panel.handle_card_backgrounds_get()
+        self.assertEqual(response.status_code, 400)
+        self.request.files = {"file": support.FakeUpload("a.jpg", b"x")}
+        self.assertEqual(
+            (await self.panel.handle_card_background_upload()).status_code, 400
+        )
+        self.request.query = {}
+        self.request.body = {"path": "files/x.jpg", "pool": "weird"}
+        self.assertEqual(
+            (await self.panel.handle_card_background_delete()).status_code, 400
+        )
 
     async def test_card_background_upload_rejects_bad_files(self):
         cases = [

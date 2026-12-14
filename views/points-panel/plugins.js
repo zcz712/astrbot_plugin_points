@@ -467,6 +467,37 @@ function fieldRow(key, field, value) {
 // ------------------------------------------------------------------
 // 签到卡片设置（checkin_card 嵌套分组的专属表单）
 // ------------------------------------------------------------------
+// 两种排版各自的专属文案键；两边都不在的键为共用，始终显示
+const SIDE_TEXT_KEYS = new Set([
+  "title",
+  "streak_unit",
+  "streak_label",
+  "total_label",
+  "points_label",
+  "awarded_label",
+  "status_hint",
+  "reserved_note",
+]);
+const BOARDING_TEXT_KEYS = new Set([
+  "airline_cn",
+  "airline_en",
+  "flight_no",
+  "route_from",
+  "route_to",
+  "passenger_label",
+  "seat_label",
+  "miles_label",
+  "bonus_text",
+  "fine_print",
+  "stub_title",
+]);
+
+function textKeyScope(key) {
+  if (SIDE_TEXT_KEYS.has(key)) return "side";
+  if (BOARDING_TEXT_KEYS.has(key)) return "boarding";
+  return "";
+}
+
 function cardFieldRow(field, value) {
   const items = (field && field.items) || {};
   const group = value || {};
@@ -495,7 +526,7 @@ function cardFieldRow(field, value) {
     label: (layout.labels || [])[index] || option,
   }));
   const layoutSelect = layoutOptions.length
-    ? `<select class="input" data-card-field="layout">${layoutOptions
+    ? `<select class="input" data-card-field="layout" data-card-layout-select>${layoutOptions
         .map(
           (option) =>
             `<option value="${escapeHtml(option.value)}"${
@@ -511,7 +542,10 @@ function cardFieldRow(field, value) {
       const label = (sub && sub.description) || key;
       const raw = textValue[key];
       const current = raw === undefined ? (sub && sub.default) || "" : raw;
-      return `<div class="card-settings-row card-text-row">
+      const scope = textKeyScope(key);
+      return `<div class="card-settings-row card-text-row"${
+        scope ? ` data-card-scope="${scope}"` : ""
+      }>
         <span class="card-label" title="${escapeHtml(key)}">${escapeHtml(label)}</span>
         <input class="input" type="text" data-card-text="${escapeHtml(
           key
@@ -532,20 +566,26 @@ function cardFieldRow(field, value) {
         <span class="card-label">卡片排版</span>
         ${layoutSelect}
       </div>
-      <div class="card-settings-row">
-        <span class="card-label">卡片位置（仅侧边卡片）</span>
+      <div class="card-settings-row" data-card-scope="side">
+        <span class="card-label">卡片位置</span>
         ${sideSelect}
       </div>
-      <div class="card-settings-row">
-        <span class="card-label">人物在右时镜像底图（登机牌）</span>
+      <div class="card-settings-row" data-card-scope="boarding">
+        <span class="card-label">人物在右时镜像底图</span>
         <label class="switch switch-inline"><input type="checkbox" data-card-field="mirror_character"${
           group.mirror_character === undefined || group.mirror_character ? " checked" : ""
         } /><span></span></label>
       </div>
-      <div class="card-settings-row">
-        <span class="card-label">背景图目录（可选）</span>
+      <div class="card-settings-row" data-card-scope="side">
+        <span class="card-label">底图目录（可选）</span>
         <input class="input" type="text" data-card-field="background_dir" value="${escapeHtml(
           group.background_dir ?? ""
+        )}" />
+      </div>
+      <div class="card-settings-row" data-card-scope="boarding">
+        <span class="card-label">登机牌底图目录（可选）</span>
+        <input class="input" type="text" data-card-field="boarding_background_dir" value="${escapeHtml(
+          group.boarding_background_dir ?? ""
         )}" />
       </div>
       <div class="card-settings-row">
@@ -554,30 +594,59 @@ function cardFieldRow(field, value) {
           group.font_path ?? ""
         )}" />
       </div>
-      <div class="card-bg-block" data-card-managed>
-        <span class="card-label">背景图池</span>
-        <div id="card-background-grid" class="card-bg-grid">
+      <div class="card-bg-block" data-card-managed data-card-scope="side">
+        <span class="card-label">背景图池（侧边卡片）</span>
+        <div id="card-background-grid-side" class="card-bg-grid">
           <p class="empty">加载中…</p>
         </div>
         <label class="btn btn-ghost btn-small" style="cursor:pointer">上传底图
-          <input type="file" id="card-background-input" accept=".jpg,.jpeg,.png,.webp" multiple hidden />
+          <input type="file" class="card-background-input" data-card-pool="side" accept=".jpg,.jpeg,.png,.webp" multiple hidden />
         </label>
-        <p class="field-hint">每次签到随机抽一张；文件名以 L- / 左- 开头强制靠左，R- / 右- 靠右（登机牌排版下指人物位置）。上传与删除立即生效，无需点保存。</p>
+        <p class="field-hint">侧边卡片每次签到随机抽一张；文件名以 L- / 左- 开头强制卡片靠左，R- / 右- 靠右。上传与删除立即生效，无需点保存。</p>
+      </div>
+      <div class="card-bg-block" data-card-managed data-card-scope="boarding">
+        <span class="card-label">背景图池（登机牌）</span>
+        <div id="card-background-grid-boarding" class="card-bg-grid">
+          <p class="empty">加载中…</p>
+        </div>
+        <label class="btn btn-ghost btn-small" style="cursor:pointer">上传底图
+          <input type="file" class="card-background-input" data-card-pool="boarding" accept=".jpg,.jpeg,.png,.webp" multiple hidden />
+        </label>
+        <p class="field-hint">登机牌每次签到随机抽一张，图池为空时用内置蓝色渐变底；文件名以 L- / 左- 开头强制人物在左（不镜像），R- / 右- 强制镜像。上传与删除立即生效，无需点保存。</p>
       </div>
       <div class="card-text-block">
-        <span class="card-label">卡片文案</span>
+        <span class="card-label">卡片文案（按排版显示）</span>
         ${textRows}
       </div>
     </div>
   </div>`;
 }
 
-async function loadCardBackgrounds() {
-  const grid = $("#card-background-grid");
+// 按当前排版显隐分区：side / boarding 专属的行与图池只显示其一
+function updateCardLayoutVisibility() {
+  const select = $("#config-form [data-card-layout-select]");
+  if (!select) return;
+  const layout = select.value === "boarding" ? "boarding" : "side";
+  $$("#config-form [data-card-scope]").forEach((node) => {
+    const managedHidden =
+      node.hasAttribute("data-card-managed") && state.readonly;
+    node.hidden = managedHidden || node.dataset.cardScope !== layout;
+  });
+}
+
+function bindCardLayoutSwitch() {
+  const select = $("#config-form [data-card-layout-select]");
+  if (!select) return;
+  select.addEventListener("change", updateCardLayoutVisibility);
+  updateCardLayoutVisibility();
+}
+
+async function loadCardBackgrounds(pool) {
+  const grid = $(`#card-background-grid-${pool}`);
   if (!grid) return;
   let items = [];
   try {
-    const data = await apiGet("settings/card-backgrounds");
+    const data = await apiGet("settings/card-backgrounds", { pool });
     items = data.items || [];
   } catch (error) {
     grid.innerHTML = '<p class="empty">加载背景图失败。</p>';
@@ -621,14 +690,14 @@ async function loadCardBackgrounds() {
       // 文件缺失或读取失败就保持占位块
     }
   }
-  $$("[data-bg-del]").forEach((button) => {
+  grid.querySelectorAll("[data-bg-del]").forEach((button) => {
     button.addEventListener("click", () =>
-      deleteCardBackground(button.dataset.bgDel)
+      deleteCardBackground(pool, button.dataset.bgDel)
     );
   });
 }
 
-async function deleteCardBackground(path) {
+async function deleteCardBackground(pool, path) {
   const confirmed = await confirmDialog({
     title: "删除底图",
     message: `确认删除 ${path}？签到图池将不再使用这张图。`,
@@ -636,34 +705,35 @@ async function deleteCardBackground(path) {
   });
   if (!confirmed) return;
   try {
-    await apiPost("settings/card-backgrounds/delete", { path });
+    await apiPost("settings/card-backgrounds/delete", { path, pool });
     toast("已删除底图", "ok");
-    await loadCardBackgrounds();
+    await loadCardBackgrounds(pool);
   } catch (error) {
     toast("删除失败：" + errorText(error), "error");
   }
 }
 
 function bindCardBackgroundUpload() {
-  const input = $("#card-background-input");
-  if (!input) return;
-  input.addEventListener("change", async () => {
-    const files = Array.from(input.files || []);
-    if (!files.length) return;
-    let ok = 0;
-    for (const file of files) {
-      try {
-        await upload("settings/card-backgrounds/upload", file);
-        ok += 1;
-      } catch (error) {
-        toast(`上传 ${file.name} 失败：` + errorText(error), "error");
+  $$("#config-form .card-background-input").forEach((input) => {
+    input.addEventListener("change", async () => {
+      const pool = input.dataset.cardPool;
+      const files = Array.from(input.files || []);
+      if (!pool || !files.length) return;
+      let ok = 0;
+      for (const file of files) {
+        try {
+          await upload(`settings/card-backgrounds/upload?pool=${pool}`, file);
+          ok += 1;
+        } catch (error) {
+          toast(`上传 ${file.name} 失败：` + errorText(error), "error");
+        }
       }
-    }
-    if (ok) {
-      toast(`已上传 ${ok} 张底图`, "ok");
-      await loadCardBackgrounds();
-    }
-    input.value = "";
+      if (ok) {
+        toast(`已上传 ${ok} 张底图`, "ok");
+        await loadCardBackgrounds(pool);
+      }
+      input.value = "";
+    });
   });
 }
 
@@ -698,8 +768,12 @@ async function loadFormInto(selected, endpoint, fallbackTitle) {
     $$("#config-form [data-card-managed]").forEach((node) => {
       node.hidden = state.readonly;
     });
+    bindCardLayoutSwitch();
     if (state.schema.checkin_card && !state.readonly) {
-      await loadCardBackgrounds();
+      await Promise.all([
+        loadCardBackgrounds("side"),
+        loadCardBackgrounds("boarding"),
+      ]);
       bindCardBackgroundUpload();
     }
     $("#config-actions").hidden = state.readonly;

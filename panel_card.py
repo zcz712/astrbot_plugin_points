@@ -1,9 +1,10 @@
 """签到卡片面板接入：背景图池的上传 / 列表 / 缩略图 / 删除。
 
-以混入方式并入 :class:`PanelAPI`。上传保存在 AstrBot 插件配置的文件目录
-约定下（``data/plugin_data/astrbot_plugin_points/files/checkin_card/backgrounds/``），
-配置值是 ``files/...`` 相对路径列表，与 AstrBot 原生配置页的「文件上传」
-控件读写同一份数据：两边增删都能看到同一个图池。
+以混入方式并入 :class:`PanelAPI`。侧边卡片与登机牌两个图池互不相通，
+上传分别保存在 ``data/plugin_data/astrbot_plugin_points/files/checkin_card/
+backgrounds/`` 与 ``.../boarding_backgrounds/``，配置值是 ``files/...`` 相对
+路径列表，与 AstrBot 原生配置页的「文件上传」控件读写同一份数据：两边增删
+都能看到同一个图池。
 """
 
 from __future__ import annotations
@@ -27,6 +28,15 @@ except ImportError:  # pragma: no cover - 顶层加载时（单元测试）
 
 # AstrBot 配置上传目录约定：files/<key 路径，点转斜杠>/checkin_card.backgrounds
 CARD_BACKGROUND_FOLDER = Path("files") / "checkin_card" / "backgrounds"
+CARD_BOARDING_BACKGROUND_FOLDER = (
+    Path("files") / "checkin_card" / "boarding_backgrounds"
+)
+
+# 图池标识 -> (配置键, 上传目录)；side 与 boarding 两池互不相通
+POOL_CONFIG_KEYS = {
+    "side": ("backgrounds", CARD_BACKGROUND_FOLDER),
+    "boarding": ("boarding_backgrounds", CARD_BOARDING_BACKGROUND_FOLDER),
+}
 
 _IMAGE_MIME = {
     ".jpg": "image/jpeg",
@@ -50,8 +60,14 @@ class CardPanelMixin:
     # ------------------------------------------------------------------
     # 路径与配置
     # ------------------------------------------------------------------
-    def _card_uploads_dir(self) -> Path:
-        return Path(self._plugin._data_dir) / CARD_BACKGROUND_FOLDER
+    def _card_uploads_dir(self, pool_key: str) -> Path:
+        _, folder = POOL_CONFIG_KEYS.get(pool_key, POOL_CONFIG_KEYS["side"])
+        return Path(self._plugin._data_dir) / folder
+
+    def _pool_key(self, raw: Any) -> str | None:
+        """解析图池标识；缺省按 ``side`` 处理，未知值返回 ``None``。"""
+        value = str(raw or "side").strip().lower() or "side"
+        return value if value in POOL_CONFIG_KEYS else None
 
     def _card_group(self) -> dict[str, Any]:
         group = self._plugin.config.get("checkin_card")
@@ -84,15 +100,19 @@ class CardPanelMixin:
         authed = self._require_auth()
         if authed is not None:
             return authed
+        pool_key = self._pool_key(self._query_str("pool"))
+        if pool_key is None:
+            return error_response("未知的图池", status_code=400)
+        config_key = POOL_CONFIG_KEYS[pool_key][0]
         entries: dict[str, dict[str, Any]] = {}
-        uploads_dir = self._card_uploads_dir()
+        uploads_dir = self._card_uploads_dir(pool_key)
         if uploads_dir.is_dir():
             for path in sorted(uploads_dir.iterdir()):
                 if not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
                     continue
                 rel = path.relative_to(Path(self._plugin._data_dir)).as_posix()
                 entries[rel] = {"path": rel, "name": path.name, "exists": True}
-        configured = self._card_group().get("backgrounds")
+        configured = self._card_group().get(config_key)
         if isinstance(configured, list):
             for item in configured:
                 resolved = self._resolve_rel(item)
@@ -136,6 +156,10 @@ class CardPanelMixin:
         authed = self._require_auth()
         if authed is not None:
             return authed
+        pool_key = self._pool_key(self._query_str("pool"))
+        if pool_key is None:
+            return error_response("未知的图池", status_code=400)
+        config_key = POOL_CONFIG_KEYS[pool_key][0]
         upload = await self._gacha_upload_file()
         if upload is None:
             return error_response("缺少上传文件字段 file", status_code=400)
@@ -149,7 +173,7 @@ class CardPanelMixin:
         if not data:
             return error_response("上传内容为空", status_code=400)
 
-        uploads_dir = self._card_uploads_dir()
+        uploads_dir = self._card_uploads_dir(pool_key)
         try:
             uploads_dir.mkdir(parents=True, exist_ok=True)
             target = uploads_dir / filename
@@ -160,12 +184,12 @@ class CardPanelMixin:
         rel = target.relative_to(Path(self._plugin._data_dir)).as_posix()
 
         group = self._card_group()
-        backgrounds = group.get("backgrounds")
+        backgrounds = group.get(config_key)
         if not isinstance(backgrounds, list):
             backgrounds = []
         if rel not in backgrounds:
             backgrounds.append(rel)
-        group["backgrounds"] = backgrounds
+        group[config_key] = backgrounds
         failed = await self._save_card_group(group)
         if failed is not None:
             return failed
@@ -176,11 +200,15 @@ class CardPanelMixin:
         if authed is not None:
             return authed
         body = await self._body()
+        pool_key = self._pool_key(body.get("pool"))
+        if pool_key is None:
+            return error_response("未知的图池", status_code=400)
+        config_key = POOL_CONFIG_KEYS[pool_key][0]
         resolved = self._resolve_rel(body.get("path"))
         if resolved is None:
             return error_response("路径无效", status_code=400)
 
-        uploads_dir = self._card_uploads_dir().resolve()
+        uploads_dir = self._card_uploads_dir(pool_key).resolve()
         removed_file = False
         try:
             resolved.relative_to(uploads_dir)
@@ -197,12 +225,12 @@ class CardPanelMixin:
                 return error_response("删除文件失败", status_code=500)
 
         group = self._card_group()
-        backgrounds = group.get("backgrounds")
+        backgrounds = group.get(config_key)
         if isinstance(backgrounds, list):
             target = resolved.relative_to(
                 Path(self._plugin._data_dir).resolve()
             ).as_posix()
-            group["backgrounds"] = [
+            group[config_key] = [
                 item for item in backgrounds if self._norm_rel(item) != target
             ]
             failed = await self._save_card_group(group)

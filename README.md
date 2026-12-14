@@ -96,8 +96,10 @@ IANA 时区。字体不随插件分发，自动寻找系统中文字体（微软
 | `layout` | string | `side` | `side` 侧边磨砂卡片；`boarding` 登机牌横版票面（含撕边存根） |
 | `mirror_character` | bool | `true` | 登机牌排版：人物在右的底图自动水平镜像到左侧（面板固定在右） |
 | `card_side` | string | `auto` | `auto` 逐张检测底图空侧放卡片；`left` / `right` 固定位置（仅侧边卡片生效） |
-| `backgrounds` | file | `[]` | 配置页上传底图（jpg / png / webp，多选），每次签到随机抽一张 |
-| `background_dir` | string | 空 | 额外底图目录；留空用数据目录下的 `checkin_card/` |
+| `backgrounds` | file | `[]` | 侧边卡片图池上传底图（jpg / png / webp，多选），与登机牌图池互不相通 |
+| `background_dir` | string | 空 | 侧边卡片额外底图目录；留空用数据目录下的 `checkin_card/` |
+| `boarding_backgrounds` | file | `[]` | 登机牌图池上传底图；为空时用内置蓝色渐变底 |
+| `boarding_background_dir` | string | 空 | 登机牌额外底图目录；留空用数据目录下的 `checkin_card_boarding/` |
 | `font_path` | string | 空 | 字体文件路径；留空自动寻找系统中文字体 |
 | `text` | object | 见下 | 卡片文案，支持 `{name}` `{date}` `{weekday}` `{days}` `{total}` `{points}` `{awarded}` `{reserved}` `{available}` `{seat}` 占位符 |
 
@@ -109,13 +111,17 @@ IANA 时区。字体不随插件分发，自动寻找系统中文字体（微软
 `里程 MILES`、奖励 `+{awarded} 积分`、小字 `本票仅限当日签到使用 · 明日请重新签到`、
 存根标题 `存根 STUB`（标语与状态文字与侧边卡片共用）。
 登机牌座位号 = 连续天数 + `MD5(昵称) mod 6` 映射的 A-F 字母，同一昵称恒定。
+面板按排版分区显示：侧边卡片只显示侧边文案与图池，登机牌只显示登机牌文案
+与图池，状态文字 / 标语 / 替代名两个排版共用；隐藏不等于清空，切换排版
+不丢已填值。
 
 底图选择规则：
 
 - 上传列表与目录里的图片合并去重，按 `random` 随机抽取，坏图自动跳过；
 - 图池为空或全部损坏时用内置的天依蓝渐变底；
-- 文件名以 `L-` / `左-` 开头强制靠左，`R-` / `右-` 靠右（检测判错时兜底；
-  登机牌排版下前缀指人物位置，人物在右且允许镜像时底图会水平翻转）；
+- 文件名以 `L-` / `左-` 开头强制靠左，`R-` / `右-` 靠右（检测判错时兜底）；
+  侧边卡片下指卡片位置，登机牌下指人物位置（人物在右且允许镜像时底图会
+  水平翻转）；
 - 自动检测对边缘能量取平方比较左右两半，差距不足 1% 视为均衡、默认放右侧；
   极端杂乱的背景仍可能判错，属概率性启发式。
 
@@ -125,8 +131,10 @@ IANA 时区。字体不随插件分发，自动寻找系统中文字体（微软
 
 - `points.json`：用户积分与预留记录；
 - `links.json`：插件链接状态；
-- `checkin_card/`：默认底图目录（可用 `background_dir` 改到别处）；
-- `files/checkin_card/backgrounds/`：配置页上传的底图（AstrBot 管理）。
+- `checkin_card/`：侧边卡片默认底图目录（可用 `background_dir` 改到别处）；
+- `checkin_card_boarding/`：登机牌默认底图目录（可用 `boarding_background_dir` 改到别处）；
+- `files/checkin_card/backgrounds/`：侧边卡片上传的底图（AstrBot 管理）；
+- `files/checkin_card/boarding_backgrounds/`：登机牌上传的底图（AstrBot 管理）。
 
 不变式：
 
@@ -207,11 +215,11 @@ await api.is_linked("astrbot_plugin_echo_chamber")
 | POST | `/astrbot_plugin_points/reservations/cleanup` | 清理过期预留 |
 | POST | `/astrbot_plugin_points/reservations/<id>/release` | 手动释放预留 |
 | GET | `/astrbot_plugin_points/settings` | 积分中心自身设置（含签到卡片，嵌套分组按 schema 补默认值） |
-| POST | `/astrbot_plugin_points/settings` | 保存自身设置（`checkin_card` 逐项校验并与现有配置合并；`backgrounds` 不可由此修改） |
-| GET | `/astrbot_plugin_points/settings/card-backgrounds` | 背景图池列表（上传目录 + 配置清单合并去重） |
+| POST | `/astrbot_plugin_points/settings` | 保存自身设置（`checkin_card` 逐项校验并与现有配置合并；两个图池键不可由此修改） |
+| GET | `/astrbot_plugin_points/settings/card-backgrounds` | 背景图池列表（`pool=side\|boarding`，上传目录 + 配置清单合并去重） |
 | GET | `/astrbot_plugin_points/settings/card-backgrounds/image` | 背景图内容（`path` + `as=base64` 缩略图） |
-| POST | `/astrbot_plugin_points/settings/card-backgrounds/upload` | 上传背景图（multipart `file`），写入并同步到配置 |
-| POST | `/astrbot_plugin_points/settings/card-backgrounds/delete` | 删除背景图（同时清理上传文件与配置条目） |
+| POST | `/astrbot_plugin_points/settings/card-backgrounds/upload` | 上传背景图（multipart `file`，`?pool=side\|boarding`），写入并同步到对应图池 |
+| POST | `/astrbot_plugin_points/settings/card-backgrounds/delete` | 删除背景图（body 带 `pool`，同时清理上传文件与配置条目） |
 | GET | `/astrbot_plugin_points/echo/status` | 回声洞管理可用状态与计数 |
 | GET | `/astrbot_plugin_points/echo/list` | 回声洞列表（`status`/`mode`/`q`/`page`） |
 | POST | `/astrbot_plugin_points/echo/create` | 直接添加无需审核的回声 |

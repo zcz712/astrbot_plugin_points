@@ -58,8 +58,20 @@
       },
       "backgrounds": {
         "type": "file",
-        "description": "背景图池（上传）",
-        "hint": "支持 jpg / png / webp，可多选；每次签到随机抽一张。文件名以 L- / 左- 开头强制卡片靠左，R- / 右- 靠右。",
+        "description": "侧边卡片图池（上传）",
+        "hint": "侧边卡片专用图池，支持 jpg / png / webp，可多选；每次签到随机抽一张。文件名以 L- / 左- 开头强制卡片靠左，R- / 右- 靠右。",
+        "default": [],
+        "file_types": [
+          "jpg",
+          "jpeg",
+          "png",
+          "webp"
+        ]
+      },
+      "boarding_backgrounds": {
+        "type": "file",
+        "description": "登机牌图池（上传）",
+        "hint": "登机牌专用图池，与侧边卡片互不相通；为空时用内置蓝色渐变底。文件名以 L- / 左- 开头强制人物在左（不镜像），R- / 右- 强制镜像。",
         "default": [],
         "file_types": [
           "jpg",
@@ -70,8 +82,14 @@
       },
       "background_dir": {
         "type": "string",
-        "description": "背景图目录（可选）",
-        "hint": "额外的底图目录，与上传的合并使用；留空用 data/plugin_data/astrbot_plugin_points/checkin_card/。",
+        "description": "侧边卡片底图目录（可选）",
+        "hint": "侧边卡片额外的底图目录，与上传的合并使用；留空用 data/plugin_data/astrbot_plugin_points/checkin_card/。",
+        "default": ""
+      },
+      "boarding_background_dir": {
+        "type": "string",
+        "description": "登机牌底图目录（可选）",
+        "hint": "登机牌额外的底图目录，与上传的合并使用；留空用 data/plugin_data/astrbot_plugin_points/checkin_card_boarding/。",
         "default": ""
       },
       "font_path": {

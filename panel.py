@@ -714,14 +714,14 @@ class PanelAPI(CardPanelMixin, GachaPanelMixin):
     ) -> tuple[Any, str]:
         """转换 ``checkin_card`` 分组：逐项校验并与现有配置合并。
 
-        ``backgrounds`` 不接受通过 settings 修改——图池由专门的上传 /
-        删除接口维护，避免整组保存时误覆盖。
+        ``backgrounds`` / ``boarding_backgrounds`` 不接受通过 settings 修改
+        ——两个图池由专门的上传 / 删除接口维护，避免整组保存时误覆盖。
         """
         items = field.get("items") if isinstance(field, Mapping) else None
         if not isinstance(items, Mapping):
             return None, f"{key} 缺少配置定义"
-        if "backgrounds" in value:
-            return None, "背景图池请在「背景图池」区域上传或删除，随改随生效"
+        if "backgrounds" in value or "boarding_backgrounds" in value:
+            return None, "图池请在对应排版的「图池」区域上传或删除，随改随生效"
 
         current = self._plugin.config.get(key)
         merged: dict[str, Any] = dict(current) if isinstance(current, dict) else {}

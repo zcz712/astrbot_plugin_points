@@ -879,6 +879,13 @@ tbody tr:last-child td {
   border-top: 1px dashed var(--border);
 }
 
+/* 排版分区：按当前排版隐藏非对应的行与图池（display:flex 会盖掉 hidden） */
+.card-settings-row[hidden],
+.card-bg-block[hidden],
+.card-text-block[hidden] {
+  display: none;
+}
+
 .card-bg-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));

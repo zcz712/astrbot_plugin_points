@@ -189,11 +189,18 @@ class CardSettings:
 
     mirror_character: bool = True
     """登机牌排版：人物在右的底图是否水平镜像到左侧。"""
+
     backgrounds: tuple[Path, ...] = ()
-    """配置页上传的背景图（``files/...`` 相对路径）。"""
+    """侧边卡片排版上传的底图（``files/...`` 相对路径）。"""
 
     background_dir: Path | None = None
-    """额外的背景图目录；``None`` 用默认的 ``data_dir/checkin_card``。"""
+    """侧边卡片额外的底图目录；``None`` 用默认的 ``data_dir/checkin_card``。"""
+
+    boarding_backgrounds: tuple[Path, ...] = ()
+    """登机牌排版上传的底图（``files/...`` 相对路径），与侧边图池互不相通。"""
+
+    boarding_background_dir: Path | None = None
+    """登机牌额外的底图目录；``None`` 用默认的 ``data_dir/checkin_card_boarding``。"""
 
     font_path: str = ""
     text: dict[str, str] = field(default_factory=dict)
@@ -244,6 +251,22 @@ class CardSettings:
         else:
             directory = data_dir / "checkin_card"
 
+        boarding_uploads: list[Path] = []
+        raw_boarding_uploads = group.get("boarding_backgrounds")
+        if isinstance(raw_boarding_uploads, (list, tuple)):
+            for item in raw_boarding_uploads:
+                resolved = _safe_join(data_dir, str(item))
+                if resolved is not None:
+                    boarding_uploads.append(resolved)
+
+        raw_boarding_dir = str(group.get("boarding_background_dir") or "").strip()
+        if raw_boarding_dir:
+            boarding_directory = Path(raw_boarding_dir)
+            if not boarding_directory.is_absolute():
+                boarding_directory = data_dir / boarding_directory
+        else:
+            boarding_directory = data_dir / "checkin_card_boarding"
+
         text: dict[str, str] = {}
         raw_text = group.get("text")
         if isinstance(raw_text, dict):
@@ -259,6 +282,8 @@ class CardSettings:
             mirror_character=_as_bool(group.get("mirror_character"), True),
             backgrounds=tuple(uploads),
             background_dir=directory,
+            boarding_backgrounds=tuple(boarding_uploads),
+            boarding_background_dir=boarding_directory,
             font_path=str(group.get("font_path") or "").strip(),
             text=text,
         )
@@ -288,10 +313,13 @@ def _safe_join(base: Path, rel: str) -> Path | None:
 
 
 def list_backgrounds(settings: CardSettings) -> list[Path]:
-    """合并「上传列表 + 目录扫描」得到可用底图；去重并过滤不存在的。"""
+    """侧边卡片图池：合并「上传列表 + 目录扫描」；去重并过滤不存在的。"""
     seen: set[str] = set()
     paths: list[Path] = []
-    for candidate in (*settings.backgrounds, *sorted(_dir_images(settings))):
+    for candidate in (
+        *settings.backgrounds,
+        *sorted(_dir_images(settings.background_dir)),
+    ):
         key = str(candidate)
         if key in seen:
             continue
@@ -301,8 +329,25 @@ def list_backgrounds(settings: CardSettings) -> list[Path]:
     return paths
 
 
-def _dir_images(settings: CardSettings) -> list[Path]:
-    directory = settings.background_dir
+def list_boarding_backgrounds(settings: CardSettings) -> list[Path]:
+    """登机牌图池：与侧边卡片图池互不相通，规则同 :func:`list_backgrounds`。"""
+    seen: set[str] = set()
+    paths: list[Path] = []
+    for candidate in (
+        *settings.boarding_backgrounds,
+        *sorted(_dir_images(settings.boarding_background_dir)),
+    ):
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.is_file():
+            paths.append(candidate)
+    return paths
+
+
+def _dir_images(directory: Path | None) -> list[Path]:
+    """扫描一个底图目录里的图片文件（按文件名排序）。"""
     if directory is None or not directory.is_dir():
         return []
     found = [
@@ -616,8 +661,8 @@ def _fallback_boarding() -> Image.Image:
 def _pick_boarding_background(
     settings: CardSettings, rng: random.Random
 ) -> Image.Image:
-    """从图池随机抽一张登机牌底图；逐张重试，全部失败用内置渐变底。"""
-    pool = list(list_backgrounds(settings))
+    """从登机牌图池随机抽一张；逐张重试，全部失败用内置渐变底。"""
+    pool = list(list_boarding_backgrounds(settings))
     if pool:
         rng.shuffle(pool)
         for path in pool:
